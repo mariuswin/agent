@@ -1,6 +1,7 @@
 ;;; The harness's tests: guile -L . tests/run.scm  (or make check)
 
 (use-modules (srfi srfi-64)
+             (ice-9 popen)
              (srfi srfi-1)
              (ice-9 match)
              (ice-9 rdelim)
@@ -263,6 +264,53 @@
               (test-assert "not the rest" (< (string-length sent) 4000))
               (test-assert "the whole result is saved"
                 (file-exists? (string-append (chat-notebook chat) "/results/big1.txt"))))))))))
+
+;;; The harness as Hubert's child process
+
+(define (read-events port)
+  "Read events from PORT until (done) or (error ...)."
+  (let loop ((acc '()))
+    (let ((line (read-line port)))
+      (if (eof-object? line)
+          (reverse acc)
+          (let ((e (call-with-input-string line read)))
+            (if (memq (car e) '(done error))
+                (reverse (cons e acc))
+                (loop (cons e acc))))))))
+
+(parameterize ((retry-delays '(0 0 0)))
+  (test-group "serve"
+    (with-mock (list (call-reply "read_file" `((path . ,hello)))
+                     (text-reply "It greets you."))
+      (lambda (url requests)
+        (let ((port (open-pipe* OPEN_BOTH "env" "OPENAI_API_KEY=test-key"
+                                (string-append "OPENAI_BASE_URL=" url)
+                                "guile" "--no-auto-compile" "-L" (getcwd)
+                                "-e" "main" "-s" "bin/agent" "--serve")))
+          (write `(ask (text . "What does this say?")
+                       (editor (file ,hello) (name "hello.txt") (cursor 1 0)
+                               (selection "Second line.") (lines 1 1)
+                               (modified #f) (buffers ,hello)))
+                 port)
+          (newline port)
+          (force-output port)
+          (let ((events (read-events port)))
+            (test-equal "the tool call is shown"
+              `(tool "read_file" ,(scm->json-string `((path . ,hello))))
+              (assq 'tool events))
+            (test-equal "the answer streams"
+              "It greets you."
+              (string-concatenate (map cadr (filter (lambda (e) (eq? (car e) 'text)) events))))
+            (test-equal "the turn ends" '(done) (last events)))
+          (let ((sent (assoc-ref (vector-ref (assoc-ref (first (input-items (first (requests))))
+                                                         "content")
+                                              1)
+                                 "text")))
+            (test-assert "the selection goes with the question"
+              (string-contains sent "Selection (lines 2-2):\nSecond line."))
+            (test-assert "and the file"
+              (string-contains sent (string-append "File: " hello))))
+          (close-port port))))))
 
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "agent")

@@ -3,9 +3,12 @@
 ;;; agent: the harness on its own, in a terminal (build step 1).
 ;;;
 ;;;   agent [--chat FILE] [QUESTION ...]
+;;;   agent --serve
 ;;;
 ;;; With a question: add it to the chat and run the turn. Without one:
-;;; finish a turn that stopped, then read questions line by line.
+;;; finish a turn that stopped, then read questions line by line. With
+;;; --serve: talk to Hubert in Scheme data on stdin and stdout (see
+;;; agent/serve.scm).
 ;;;
 ;;; The chat is the current chat of this folder's notebook under ~/chats
 ;;; unless --chat names a file. Settings come from the environment:
@@ -16,7 +19,7 @@
   (let ((root (dirname (dirname (canonicalize-path (car (command-line)))))))
     (set! %load-path (cons root %load-path))))
 
-(use-modules (agent loop) (agent model) (agent store) (agent context)
+(use-modules (agent loop) (agent model) (agent store) (agent context) (agent serve)
              (ice-9 rdelim) (ice-9 match) (ice-9 format))
 
 (define default-model "gpt-5.2")
@@ -59,24 +62,30 @@
                     (cons key args))))
       #f)))
 
+(define (make-model key)
+  (make-openai-model #:name (or (getenv "AGENT_MODEL") default-model)
+                     #:key key
+                     #:base-url (or (getenv "OPENAI_BASE_URL")
+                                    "https://api.openai.com/v1")))
+
 (define (main args)
-  (let loop ((args (cdr args)) (file #f))
+  (let loop ((args (cdr args)) (file #f) (serve? #f))
     (match args
-      (("--chat" f . rest) (loop rest f))
+      (("--chat" f . rest) (loop rest f serve?))
+      (("--serve" . rest) (loop rest file #t))
       (((? (lambda (a) (string-prefix? "-" a)))) (usage))
       (words
        (let ((key (getenv "OPENAI_API_KEY")))
          (unless (and key (not (string-null? key)))
            (display "OPENAI_API_KEY is not set (app-secret run OPENAI_API_KEY -- agent ...)\n"
                     (current-error-port))
+           (when serve?
+             (write '(error "OPENAI_API_KEY is not set")) (newline))
            (exit 2))
-         (let* ((model (make-openai-model
-                        #:name (or (getenv "AGENT_MODEL") default-model)
-                        #:key key
-                        #:base-url (or (getenv "OPENAI_BASE_URL")
-                                       "https://api.openai.com/v1")))
+         (let* ((model (make-model key))
                 (chat (open-chat model #:file (and file (canonicalize-path* file)))))
            (cond
+            (serve? (serve model) (exit 0))
             ((pair? words)
              (add-user-message! chat (string-join words " "))
              (exit (if (turn chat) 0 1)))

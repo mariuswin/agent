@@ -13,9 +13,11 @@
 (define-module (agent context)
   #:use-module (agent store)
   #:use-module (agent tools)
+  #:use-module (srfi srfi-1)
   #:export (instructions
             build-context
             message-context
+            editor-context->text
             large-result-tokens
             shorten-result))
 
@@ -27,10 +29,52 @@
   "The request for MESSAGES: (instructions tools messages)."
   (list (instructions) (tool-schemas) messages))
 
+(define (entry editor key)
+  (let ((e (assq key editor)))
+    (and e (pair? (cdr e)) (cdr e))))
+
+;; The selection is cut off after this many characters.
+(define max-selection 20000)
+
+(define* (editor-context->text editor #:key (folder (getcwd)))
+  "The context that goes with a new user message: the time, the folder,
+and from EDITOR (Hubert's editor-context, or '()) the file, the cursor,
+the selection and the open buffers."
+  (let* ((file (let ((f (entry editor 'file))) (and f (string? (car f)) (car f))))
+         (name (let ((n (entry editor 'name))) (and n (car n))))
+         (cursor (entry editor 'cursor))
+         (selection (let ((s (entry editor 'selection))) (and s (car s))))
+         (lines (entry editor 'lines))
+         (modified (let ((m (entry editor 'modified))) (and m (car m))))
+         (buffers (entry editor 'buffers)))
+    (string-join
+     (filter
+      identity
+      (list
+       (string-append "Time: " (strftime "%Y-%m-%d %H:%M %Z" (localtime (current-time))))
+       (string-append "Folder: " folder)
+       (cond (file (string-append "File: " file (if modified " (unsaved changes)" "")))
+             (name (string-append "Buffer: " name))
+             (else #f))
+       (and cursor
+            (format #f "Cursor: line ~a, column ~a" (1+ (car cursor)) (1+ (cadr cursor))))
+       (and selection
+            (string-append
+             (if lines
+                 (format #f "Selection (lines ~a-~a):\n" (1+ (car lines)) (1+ (cadr lines)))
+                 "Selection:\n")
+             (if (> (string-length selection) max-selection)
+                 (string-append (substring selection 0 max-selection)
+                                (format #f "\n[cut off; ~a characters in all]"
+                                        (string-length selection)))
+                 selection)))
+       (and buffers (pair? buffers)
+            (string-append "Open buffers: " (string-join buffers ", ")))))
+     "\n")))
+
 (define* (message-context #:key (folder (getcwd)))
-  "The context that goes with a new user message."
-  (string-append "Time: " (strftime "%Y-%m-%d %H:%M %Z" (localtime (current-time)))
-                 "\nFolder: " folder))
+  "The context that goes with a new user message outside the editor."
+  (editor-context->text '() #:folder folder))
 
 ;; A tool result over this many tokens (about four characters each) is
 ;; saved as a file; the model gets its first lines and the path.
