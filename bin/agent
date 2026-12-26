@@ -1,0 +1,96 @@
+#!/usr/bin/env -S guile --no-auto-compile -e main -s
+!#
+;;; agent: the harness on its own, in a terminal (build step 1).
+;;;
+;;;   agent [--chat FILE] [QUESTION ...]
+;;;
+;;; With a question: add it to the chat and run the turn. Without one:
+;;; finish a turn that stopped, then read questions line by line.
+;;;
+;;; The chat is the current chat of this folder's notebook under ~/chats
+;;; unless --chat names a file. Settings come from the environment:
+;;; OPENAI_API_KEY (required; e.g. app-secret run OPENAI_API_KEY -- agent),
+;;; AGENT_MODEL, OPENAI_BASE_URL, AGENT_CHATS.
+
+(eval-when (expand load eval)
+  (let ((root (dirname (dirname (canonicalize-path (car (command-line)))))))
+    (set! %load-path (cons root %load-path))))
+
+(use-modules (agent loop) (agent model) (agent store) (agent context)
+             (ice-9 rdelim) (ice-9 match) (ice-9 format))
+
+(define default-model "gpt-5.2")
+
+(define (usage)
+  (display "usage: agent [--chat FILE] [QUESTION ...]\n" (current-error-port))
+  (exit 2))
+
+(define (confirm question)
+  (format #t "~%~a [y/N] " question)
+  (force-output)
+  (let ((answer (read-line)))
+    (and (string? answer)
+         (member (string-downcase (string-trim-both answer)) '("y" "yes" "j" "ja")))))
+
+(define (show-tool call)
+  (format #t "~%[~a ~a]~%" (assq-ref call 'name) (assq-ref call 'args))
+  (force-output))
+
+(define (show-retry attempt delay reason)
+  (format #t "~%[~a; try ~a of 3 in ~a s]~%" reason attempt delay)
+  (force-output))
+
+(define (show-text text)
+  (display text)
+  (force-output))
+
+(define (turn chat)
+  (catch #t
+    (lambda ()
+      (run-turn chat #:on-text show-text #:on-tool show-tool
+                #:on-retry show-retry #:confirm confirm)
+      (newline)
+      #t)
+    (lambda (key . args)
+      (let ((e (and (pair? args) (car args))))
+        (format #t "~%Stopped: ~a~%The chat is saved; run agent again to continue.~%"
+                (if (and (eq? key '%exception) (model-error? e))
+                    (model-error-message e)
+                    (cons key args))))
+      #f)))
+
+(define (main args)
+  (let loop ((args (cdr args)) (file #f))
+    (match args
+      (("--chat" f . rest) (loop rest f))
+      (((? (lambda (a) (string-prefix? "-" a)))) (usage))
+      (words
+       (let ((key (getenv "OPENAI_API_KEY")))
+         (unless (and key (not (string-null? key)))
+           (display "OPENAI_API_KEY is not set (app-secret run OPENAI_API_KEY -- agent ...)\n"
+                    (current-error-port))
+           (exit 2))
+         (let* ((model (make-openai-model
+                        #:name (or (getenv "AGENT_MODEL") default-model)
+                        #:key key
+                        #:base-url (or (getenv "OPENAI_BASE_URL")
+                                       "https://api.openai.com/v1")))
+                (chat (open-chat model #:file (and file (canonicalize-path* file)))))
+           (cond
+            ((pair? words)
+             (add-user-message! chat (string-join words " "))
+             (exit (if (turn chat) 0 1)))
+            (else
+             (when (pair? (chat-messages chat)) (turn chat))
+             (let repl ()
+               (display "> ")
+               (force-output)
+               (let ((line (read-line)))
+                 (unless (eof-object? line)
+                   (unless (string-null? (string-trim-both line))
+                     (add-user-message! chat line)
+                     (turn chat))
+                   (repl))))))))))))
+
+(define (canonicalize-path* file)
+  (if (absolute-file-name? file) file (string-append (getcwd) "/" file)))
