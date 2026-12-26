@@ -46,7 +46,7 @@ SPEC.md, which used Pi as the engine.
   hooks `process-output` and `process-exit`).
 - **The chat buffer is read-only output for now.** You ask with
   `agent-ask` (a prompt); the question, the selection it refers to and the
-  streamed answer go into the buffer `*agent*`, which `agent-ask` shows.
+  streamed answer go into the buffer `*agent*` (`agent-show` turns to it).
   Typing into the chat buffer itself can follow with step 4.
 - **The harness starts through `nix run`.** The option `agent-command`
   defaults to `app-secret run OPENAI_API_KEY -- nix run <repo> -- --serve`,
@@ -59,3 +59,19 @@ SPEC.md, which used Pi as the engine.
   It has no attestation check yet and no labels: nothing keeps
   confidential material away from a provider. Real mail stays out until
   step 8, as the spec says.
+
+## Working together: no window beside yours
+
+Decided with the user on 2026-12-27. Spec item 5 says the agent "opens a
+file in a window beside yours". That does not fit Hubert: one page at a
+time, a quiet paper-like column, no pop-ups. Instead:
+
+- **The chat is a page of its own** (`*agent*`). You turn to it like to
+  any buffer; asking does not bring it forward. The status line says when
+  an answer is there.
+- **Pointing happens where you read:** the agent highlights the lines it
+  means in your buffer, or "show me" jumps there and Escape returns, as
+  picker previews do.
+- **Short answers go in the margin,** like a note on paper (this also
+  carries item 6, comments answered in place).
+- **A split view only on request,** as a command, never by itself.

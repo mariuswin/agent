@@ -30,7 +30,8 @@ Needs Hubert's `agent` branch (child processes, output buffers,
 ```
 
 Select some code, press Alt+A, type the question: the answer streams into
-the `*agent*` buffer. `agent-show` shows that buffer, `agent-restart` ends
+the `*agent*` buffer, a page of its own that stays put until you turn to
+it. `agent-show` shows that buffer, `agent-restart` ends
 the harness. The status segment `agent` shows a sign while it works.
 
 ## In a terminal

@@ -8,7 +8,8 @@
 ;;; Hubert starts the harness (bin/agent --serve) as its own process the
 ;;; first time you ask, and talks to it in Scheme data, one datum per line
 ;;; (see agent/serve.scm in this repository). The answer streams into the
-;;; read-only buffer *agent*.
+;;; read-only buffer *agent*, a page of its own: asking does not bring it
+;;; forward (no windows beside yours; see DEVIATIONS.md).
 
 (define agent-root
   ;; The repository this file is in.
@@ -67,13 +68,14 @@ the protocol of agent/serve.scm on stdin and stdout.")
 
 (define-command (agent-ask)
   "Ask the assistant. Your cursor, selection and open buffers go with the
-question; the answer streams into the *agent* buffer."
+question; the answer streams into the *agent* buffer, which stays where it
+is until you turn to it (agent-show)."
   (let ((editor (editor-context)))
     (let ((text (read-string "Ask")))
       (when (and text (not (string=? text "")))
         (agent-show-question text editor)
-        (output-buffer agent-buffer #t)
         (set! agent-busy? #t)
+        (message "Agent: answering (agent-show turns to it)")
         (agent-send (list 'ask (cons 'text text) (cons 'editor editor)))))))
 
 (define-command (agent-show)
@@ -98,7 +100,7 @@ was running continues from its saved chat when you ask again."
     ((done)
      (set! agent-busy? #f)
      (output-append agent-buffer "\n")
-     (message "Agent: done"))
+     (message "Agent: the answer is in *agent*"))
     ((error)
      (set! agent-busy? #f)
      (output-append agent-buffer (format "\n[stopped: ~a]\n" (cadr datum)))
