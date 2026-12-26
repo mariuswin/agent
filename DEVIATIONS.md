@@ -51,3 +51,11 @@ SPEC.md, which used Pi as the engine.
 - **The harness starts through `nix run`.** The option `agent-command`
   defaults to `app-secret run OPENAI_API_KEY -- nix run <repo> -- --serve`,
   so nothing is installed.
+
+## Ahead of the build order
+
+- **The Chat Completions adapter came early** (spec: step 8), so first
+  tests can use RedPill (the chosen TEE provider) or Z.ai instead of GPT.
+  It has no attestation check yet and no labels: nothing keeps
+  confidential material away from a provider. Real mail stays out until
+  step 8, as the spec says.

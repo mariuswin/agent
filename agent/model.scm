@@ -2,8 +2,9 @@
 ;;;
 ;;; A request is the context from (agent context): instructions, tools and
 ;;; messages. A reply is an assistant message (see (agent store) for the
-;;; message format). So far there is one adapter, OpenAI's Responses API;
-;;; the TEE provider's chat completions adapter comes with step 8.
+;;; message format). One adapter is OpenAI's Responses API (GPT);
+;;; the other is the Chat Completions API that most providers speak (the TEE
+;;; provider RedPill, also Z.ai).
 
 (define-module (agent model)
   #:use-module (agent http)
@@ -14,6 +15,7 @@
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:export (make-openai-model
+            make-chat-completions-model
             model? model-name
             &model-error model-error? model-error-message
             retry-delays
@@ -74,7 +76,7 @@ Other errors raise &model-error."
   (when (> seconds 0)
     (usleep (inexact->exact (round (* seconds 1000000))))))
 
-;;; OpenAI Responses API
+;;; OpenAI Responses API (GPT)
 
 (define* (make-openai-model #:key name key
                             (base-url "https://api.openai.com/v1")
@@ -198,3 +200,121 @@ Other errors raise &model-error."
      (if (member code '("rate_limit_exceeded" "server_error" "server_is_overloaded"))
          (make-network-error (format #f "~a: ~a" code message))
          (make-model-error (format #f "~a: ~a" (or code "error") message))))))
+
+;;; Chat Completions API (RedPill, Z.ai and most others)
+
+(define* (make-chat-completions-model #:key name key base-url
+                                      (extra '())
+                                      (idle-timeout 60))
+  "A model behind an OpenAI-compatible Chat Completions API. EXTRA is an
+alist of further request fields for this provider."
+  (%make-model
+   name
+   (lambda (request on-text)
+     (chat-complete name key base-url extra idle-timeout request on-text))))
+
+(define (message->chat-messages message)
+  (match (car message)
+    ('user
+     (list `((role . "user")
+             (content . ,(string-join
+                          (filter identity (list (message-ref message 'text)
+                                                 (message-ref message 'context)))
+                          "\n\n")))))
+    ('assistant
+     (let ((calls (or (message-ref message 'calls) '())))
+       (list `((role . "assistant")
+               (content . ,(or (message-ref message 'text) ""))
+               ,@(if (null? calls)
+                     '()
+                     `((tool_calls
+                        . ,(list->vector
+                            (map (lambda (call)
+                                   `((id . ,(assq-ref call 'id))
+                                     (type . "function")
+                                     (function . ((name . ,(assq-ref call 'name))
+                                                  (arguments . ,(assq-ref call 'args))))))
+                                 calls)))))))))
+    ('tool
+     (list `((role . "tool")
+             (tool_call_id . ,(message-ref message 'id))
+             (content . ,(message-ref message 'output)))))))
+
+(define (request->chat name extra request)
+  (match request
+    ((instructions tools messages)
+     `((model . ,name)
+       (messages . ,(list->vector
+                     (cons `((role . "system") (content . ,instructions))
+                           (append-map message->chat-messages messages))))
+       (tools . ,(list->vector
+                  (map (match-lambda
+                         ((name description parameters)
+                          `((type . "function")
+                            (function . ((name . ,name)
+                                         (description . ,description)
+                                         (parameters . ,parameters))))))
+                       tools)))
+       (stream . #t)
+       ,@extra))))
+
+(define (chat-complete name key base-url extra idle-timeout request on-text)
+  (let ((text '())                      ; pieces, newest first
+        (calls '())                     ; index -> ((id . s) (name . s) (args . pieces))
+        (usage #f)
+        (finished #f))
+    (define (call-slot index)
+      (or (assv-ref calls index)
+          (let ((slot (list (cons 'id #f) (cons 'name "") (cons 'args '()))))
+            (set! calls (cons (cons index slot) calls))
+            slot)))
+    (define (add-call-delta! delta)
+      (let* ((slot (call-slot (or (json-ref delta "index") 0)))
+             (fn (json-ref delta "function")))
+        (let ((id (json-ref delta "id")))
+          (when id (assq-set! slot 'id id)))
+        (when fn
+          (let ((n (json-ref fn "name")) (a (json-ref fn "arguments")))
+            (when n (assq-set! slot 'name (string-append (assq-ref slot 'name) n)))
+            (when a (assq-set! slot 'args (cons a (assq-ref slot 'args))))))))
+    (post-sse (string-append base-url "/chat/completions")
+              `(("Authorization" . ,(string-append "Bearer " key))
+                ("Content-Type" . "application/json")
+                ("Accept" . "text/event-stream"))
+              (scm->json-string (request->chat name extra request))
+              (lambda (event data)
+                (if (string=? (string-trim-both data) "[DONE]")
+                    (set! finished #t)
+                    (let ((obj (json-string->scm data)))
+                      (let ((err (json-ref obj "error")))
+                        (when err (raise-error obj err)))
+                      (let ((u (json-ref obj "usage"))) (when u (set! usage u)))
+                      (for-each
+                       (lambda (choice)
+                         (let ((delta (json-ref choice "delta")))
+                           (when delta
+                             (let ((content (json-ref delta "content")))
+                               (when (and (string? content) (not (string-null? content)))
+                                 (set! text (cons content text))
+                                 (on-text content)))
+                             (for-each add-call-delta!
+                                       (vector->list (or (json-ref delta "tool_calls") #())))))
+                         (when (json-ref choice "finish_reason")
+                           (set! finished #t)))
+                       (vector->list (or (json-ref obj "choices") #()))))))
+              #:idle-timeout idle-timeout)
+    (unless finished
+      (raise-exception (make-network-error "the stream ended before the reply was complete")))
+    (make-message
+     'assistant
+     `((text . ,(string-concatenate-reverse text))
+       (calls . ,(map (match-lambda
+                        ((index . slot)
+                         `((id . ,(or (assq-ref slot 'id) (format #f "call_~a" index)))
+                           (name . ,(assq-ref slot 'name))
+                           (args . ,(let ((a (string-concatenate-reverse (assq-ref slot 'args))))
+                                      (if (string-null? a) "{}" a))))))
+                      (sort calls (lambda (a b) (< (car a) (car b))))))
+       (usage . ((input . ,(or (json-ref usage "prompt_tokens") 0))
+                 (cached . ,(or (json-ref usage "prompt_tokens_details" "cached_tokens") 0))
+                 (output . ,(or (json-ref usage "completion_tokens") 0))))))))

@@ -265,6 +265,43 @@
               (test-assert "the whole result is saved"
                 (file-exists? (string-append (chat-notebook chat) "/results/big1.txt"))))))))))
 
+;;; Chat Completions (RedPill, Z.ai)
+
+(parameterize ((retry-delays '(0 0 0)))
+  (test-group "chat completions"
+    (with-mock (list (chat-call-reply "read_file" `((path . ,hello)))
+                     (chat-text-reply "The file says hello."))
+      (lambda (url requests)
+        (let* ((model (make-chat-completions-model #:name "tee-model" #:key "k" #:base-url url))
+               (chat (open-chat model #:file (fresh-chat-file)))
+               (shown '()))
+          (add-user-message! chat "What does hello.txt say?")
+          (test-equal "the answer" "The file says hello."
+            (run-turn chat #:on-text (lambda (t) (set! shown (cons t shown)))))
+          (test-equal "text streams" 2 (length shown))
+          (let* ((second-request (second (requests)))
+                 (messages (vector->list (assoc-ref second-request "messages"))))
+            (test-equal "instructions first, then user, assistant call, tool result"
+              '("system" "user" "assistant" "tool")
+              (map (lambda (m) (assoc-ref m "role")) messages))
+            (test-equal "the call's arguments were put together"
+              (scm->json-string `((path . ,hello)))
+              (assoc-ref (assoc-ref (vector-ref (assoc-ref (third messages) "tool_calls") 0)
+                                    "function")
+                         "arguments"))
+            (test-equal "the file's text goes back"
+              "Hello from the test file.\nSecond line."
+              (assoc-ref (fourth messages) "content")))
+          (test-equal "usage is kept" 50
+            (assq-ref (message-ref (last (chat-messages chat)) 'usage) 'input))))))
+  (test-group "chat completions: a cut-off stream is tried again"
+    (with-mock (list (drop-reply '()) (chat-text-reply "Done."))
+      (lambda (url requests)
+        (let ((chat (open-chat (make-chat-completions-model #:name "m" #:key "k" #:base-url url)
+                               #:file (fresh-chat-file))))
+          (add-user-message! chat "Hi")
+          (test-equal "the retry answers" "Done." (run-turn chat)))))))
+
 ;;; The harness as Hubert's child process
 
 (define (read-events port)
@@ -284,7 +321,7 @@
                      (text-reply "It greets you."))
       (lambda (url requests)
         (let ((port (open-pipe* OPEN_BOTH "env" "OPENAI_API_KEY=test-key"
-                                (string-append "OPENAI_BASE_URL=" url)
+                                (string-append "AGENT_BASE_URL=" url)
                                 "guile" "--no-auto-compile" "-L" (getcwd)
                                 "-e" "main" "-s" "bin/agent" "--serve")))
           (write `(ask (text . "What does this say?")

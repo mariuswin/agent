@@ -12,7 +12,8 @@
   #:export (with-mock
             sse-reply drop-reply stall-reply status-reply
             text-reply call-reply
-            completed-event delta-event))
+            completed-event delta-event
+            chat-reply chat-text-reply chat-call-reply))
 
 (define (read-request port)
   "Read one request from PORT and return its body as a string."
@@ -130,3 +131,39 @@ request bodies received so far, parsed as JSON."
           ;; Wakes the server thread if it still waits for a connection.
           (false-if-exception (shutdown server 2))
           (join-thread thread))))))
+
+;;; Chat Completions answers
+
+(define (chat-reply chunks)
+  "Stream CHUNKS (alists) as data lines, then [DONE]."
+  (lambda (port)
+    (head port)
+    (for-each (lambda (c) (put-chunk port (string-append "data: " (scm->json-string c) "\n\n")))
+              chunks)
+    (put-chunk port "data: [DONE]\n\n")
+    (put port "0\r\n\r\n")
+    (force-output port)))
+
+(define (choice delta finish)
+  `(("choices" . #((("index" . 0) ("delta" . ,delta)
+                    ("finish_reason" . ,(or finish 'null)))))))
+
+(define (chat-text-reply text)
+  (let ((half (quotient (string-length text) 2)))
+    (chat-reply
+     (list (choice `(("role" . "assistant") ("content" . ,(substring text 0 half))) #f)
+           (choice `(("content" . ,(substring text half))) "stop")
+           `(("choices" . #()) ("usage" . (("prompt_tokens" . 50) ("completion_tokens" . 5))))))))
+
+(define* (chat-call-reply name args #:key (id "call_1"))
+  "A tool call whose arguments arrive in two pieces."
+  (let* ((json (scm->json-string args))
+         (half (quotient (string-length json) 2)))
+    (chat-reply
+     (list (choice `(("tool_calls" . #((("index" . 0) ("id" . ,id) ("type" . "function")
+                                        ("function" . (("name" . ,name)
+                                                       ("arguments" . ,(substring json 0 half))))))))
+                   #f)
+           (choice `(("tool_calls" . #((("index" . 0)
+                                        ("function" . (("arguments" . ,(substring json half))))))))
+                   "tool_calls")))))

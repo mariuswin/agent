@@ -41,17 +41,28 @@ app-secret run OPENAI_API_KEY -- bin/agent "What does flake.nix set up?"
 app-secret run OPENAI_API_KEY -- bin/agent       # continue, then a prompt
 ```
 
+Other providers through their Chat Completions API: RedPill (the TEE
+provider; models `phala/...`) and Z.ai (GLM):
+
+```sh
+AGENT_PROVIDER=redpill app-secret run REDPILL_API_KEY -- bin/agent "..."
+AGENT_PROVIDER=zai app-secret run ZAI_API_KEY -- bin/agent "..."
+```
+
+In Hubert: `(set-option! 'agent-provider 'redpill)`.
+
 The chat is `current.scm` in this folder's notebook under `~/chats`
 (the project's top folder mirrored there), or the file given with
-`--chat FILE`. Settings: `AGENT_MODEL` (default `gpt-5.2`),
-`OPENAI_BASE_URL`, `AGENT_CHATS`.
+`--chat FILE`. Settings: `AGENT_PROVIDER` (`openai`, `redpill`, `zai`),
+`AGENT_MODEL` (defaults `gpt-5.2`, `phala/deepseek-flash-uncensored-latest`,
+`glm-5.1`), `AGENT_BASE_URL`, `AGENT_CHATS`.
 
 ## Layout
 
 | Module | Job |
 | --- | --- |
 | `agent/loop.scm` | The loop, stopping and steering |
-| `agent/model.scm` | One adapter per API (so far OpenAI's Responses API), retries |
+| `agent/model.scm` | One adapter per API (OpenAI's Responses API; Chat Completions for RedPill and Z.ai), retries |
 | `agent/http.scm` | One streaming HTTPS POST read as server-sent events, with a watchdog |
 | `agent/context.scm` | What is sent, in a fixed order; large results saved as files |
 | `agent/store.scm` | Notebooks, chats (one message per line), saved results |

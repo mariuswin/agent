@@ -15,10 +15,24 @@
   (let ((f (current-filename)))
     (if f (path-parent (path-parent f)) (string-append (home-directory) "/Sync/Code/agent"))))
 
-(define-option agent-command
-  (list "app-secret" "run" "OPENAI_API_KEY" "--" "nix" "run" agent-root "--" "--serve")
-  "The harness to start: a program and its arguments. It must speak the
-protocol of agent/serve.scm on stdin and stdout.")
+(define-option agent-provider 'openai
+  "The model provider: openai (GPT), redpill (the TEE provider) or zai.
+Takes effect when the harness starts next (agent-restart)."
+  '(openai redpill zai))
+
+(define (agent-default-command)
+  (let ((key (case (option 'agent-provider)
+               ((redpill) "REDPILL_API_KEY")
+               ((zai) "ZAI_API_KEY")
+               (else "OPENAI_API_KEY"))))
+    (list "app-secret" "run" key "--"
+          "env" (string-append "AGENT_PROVIDER=" (symbol->string (option 'agent-provider)))
+          "nix" "run" agent-root "--" "--serve")))
+
+(define-option agent-command #f
+  "The harness to start, a program and its arguments, or #f for the
+default (app-secret with the provider's key, then nix run). It must speak
+the protocol of agent/serve.scm on stdin and stdout.")
 
 (define agent-process 4711)             ; the process id for Hubert
 (define agent-buffer "*agent*")
@@ -28,7 +42,7 @@ protocol of agent/serve.scm on stdin and stdout.")
 (define (agent-start!)
   (unless agent-running?
     (set! agent-running? #t)
-    (apply process-start agent-process (option 'agent-command))))
+    (apply process-start agent-process (or (option 'agent-command) (agent-default-command)))))
 
 (define (agent-send datum)
   (agent-start!)
