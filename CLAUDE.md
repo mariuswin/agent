@@ -22,7 +22,9 @@
 - This machine is NixOS: no global npm/pip/cargo installs; use a flake dev
   shell (`nix develop -c ...`) or `nix shell nixpkgs#<pkg> -c ...`.
   Secrets: never print an API key; keys come from `app-secret run NAME --`.
-- Don't invent requirements. Plain text files. Commit logically on main and
-  push (public repo: never commit secrets). Tests must pass before a commit.
+- Don't invent requirements. Plain text files. Commit logically on main
+  (never commit secrets; it will become a public GitHub repo). There is no
+  remote yet: the user creates the GitHub repository; push once `origin`
+  exists. Tests must pass before a commit.
 - Long commands go to the background with a log file. Never kill processes
   by name (pi runs inside the user's editor too); kill only PIDs you started.
