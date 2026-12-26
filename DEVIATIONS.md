@@ -35,3 +35,19 @@ SPEC.md, which used Pi as the engine.
   selection and time with the newest message. They are stored as that
   message's `context` field, so every earlier request stays an exact
   prefix of the next one (for the prompt cache).
+
+## Step 2 (a chat buffer in Hubert)
+
+- **Pipes instead of a socket.** Hubert starts the harness as a child
+  process and they exchange Scheme data, one datum per line, over its
+  stdin and stdout (`agent/serve.scm`). It is the same exchange the spec
+  describes, without a socket file; Hubert's new primitive is a generic
+  child process that talks in lines (`process-start`, `process-send`,
+  hooks `process-output` and `process-exit`).
+- **The chat buffer is read-only output for now.** You ask with
+  `agent-ask` (a prompt); the question, the selection it refers to and the
+  streamed answer go into the buffer `*agent*`, which `agent-ask` shows.
+  Typing into the chat buffer itself can follow with step 4.
+- **The harness starts through `nix run`.** The option `agent-command`
+  defaults to `app-secret run OPENAI_API_KEY -- nix run <repo> -- --serve`,
+  so nothing is installed.

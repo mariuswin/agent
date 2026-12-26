@@ -11,13 +11,29 @@ design with Pi as the engine.
 
 ## Status
 
-Build step 1 of 8: the loop as a Guile script, with GPT (OpenAI's
+Build steps 1 and 2 of 8. Step 1: the loop as a Guile script, with GPT (OpenAI's
 Responses API, streamed) and one tool that reads a file. It retries
 network errors and rate limits, stops and asks after 40 tool calls or the
 same failing call three times, writes every message to disk before the
-next step and continues a stopped turn when run again.
+next step and continues a stopped turn when run again. Step 2: Hubert starts the
+harness, sends your question with cursor and selection, and streams the
+answer into a buffer.
 
-## Use
+## In Hubert (step 2)
+
+Needs Hubert's `agent` branch (child processes, output buffers,
+`editor-context`). In `~/.config/hubert/init.scm`:
+
+```scheme
+(load "/home/marius/Sync/Code/agent/hubert/agent.scm")
+(bind! global-map "Alt+KeyA" 'agent-ask)
+```
+
+Select some code, press Alt+A, type the question: the answer streams into
+the `*agent*` buffer. `agent-show` shows that buffer, `agent-restart` ends
+the harness. The status segment `agent` shows a sign while it works.
+
+## In a terminal
 
 ```sh
 nix develop
@@ -40,6 +56,8 @@ The chat is `current.scm` in this folder's notebook under `~/chats`
 | `agent/context.scm` | What is sent, in a fixed order; large results saved as files |
 | `agent/store.scm` | Notebooks, chats (one message per line), saved results |
 | `agent/tools.scm` | The tools; for now `read_file` |
+| `agent/serve.scm` | The harness as Hubert's child process: Scheme data on stdin and stdout |
+| `hubert/agent.scm` | Hubert's side: `agent-ask`, the `*agent*` buffer |
 
 ## Tests
 
