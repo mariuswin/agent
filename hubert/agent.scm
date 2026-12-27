@@ -5,11 +5,16 @@
 ;;;   (load "/home/marius/Sync/Code/agent/hubert/agent.scm")
 ;;;   (bind! global-map "Alt+KeyA" 'agent-ask)
 ;;;
+;;; It binds Ctrl+Enter: on the *agent* page it sends what you wrote,
+;;; elsewhere it still opens a line below.
+;;;
 ;;; Hubert starts the harness (bin/agent --serve) as its own process the
 ;;; first time you ask, and talks to it in Scheme data, one datum per line
 ;;; (see agent/serve.scm in this repository). The answer streams into the
-;;; read-only buffer *agent*, a page of its own: asking does not bring it
-;;; forward (no windows beside yours; see DEVIATIONS.md).
+;;; buffer *agent*, a page of its own (no windows beside yours; see
+;;; DEVIATIONS.md). Earlier questions and answers on it are protected; you
+;;; write after the last "> ", and an answer goes in above anything you
+;;; write meanwhile.
 
 (define agent-root
   ;; The repository this file is in.
@@ -45,38 +50,72 @@ the protocol of agent/serve.scm on stdin and stdout.")
   (agent-start!)
   (process-send agent-process (string-append (format "~s" datum) "\n")))
 
-(define (agent-show-question text editor)
-  (let* ((sel (assq 'selection editor))
-         (lines (assq 'lines editor))
-         (where (let ((f (assq 'file editor)) (n (assq 'name editor)))
-                  (cond ((and f (string? (cadr f))) (abbreviate (cadr f)))
-                        (n (cadr n))
-                        (else #f)))))
-    (output-append agent-buffer
-                   (string-append
-                    "\n> " text "\n"
-                    (cond ((and sel lines where)
-                           (format "  (selection: ~a, lines ~a-~a)\n"
-                                   where (+ 1 (cadr lines)) (+ 1 (caddr lines))))
-                          (where (format "  (in ~a)\n" where))
-                          (else ""))
-                    "\n"))))
+(define agent-page-ready? #f)
+(define agent-pending-editor '())       ; what Alt+A saw, sent with the next message
+
+(define (agent-page!)
+  ;; The chat page: earlier questions and answers are protected, you type
+  ;; after the last "> ", and answers go in above what you type.
+  (unless agent-page-ready?
+    (set! agent-page-ready? #t)
+    (output-buffer agent-buffer)
+    (output-input agent-buffer)
+    (output-append agent-buffer "> ")))
+
+(define (agent-turn-to-page)
+  (agent-page!)
+  (output-buffer agent-buffer #t)
+  (goto-char 1000000000))               ; the end, where you type
+
+(define (agent-about editor)
+  ;; "[file, lines 3-5] " for the selection Alt+A saw, or "".
+  (let ((sel (assq 'selection editor))
+        (lines (assq 'lines editor))
+        (where (let ((f (assq 'file editor)) (n (assq 'name editor)))
+                 (cond ((and f (string? (cadr f))) (abbreviate (cadr f)))
+                       (n (cadr n))
+                       (else #f)))))
+    (cond ((and sel lines where)
+           (format "[~a, lines ~a-~a] " where (+ 1 (cadr lines)) (+ 1 (caddr lines))))
+          (where (format "[~a] " where))
+          (else ""))))
+
+(define (agent-page? editor)
+  (let ((n (assq 'name editor)))
+    (and n (equal? (cadr n) agent-buffer)
+         (let ((f (assq 'file editor))) (not (and f (cadr f)))))))
 
 (define-command (agent-ask)
-  "Ask the assistant. Your cursor, selection and open buffers go with the
-question; the answer streams into the *agent* buffer, which stays where it
-is until you turn to it (agent-show)."
+  "Ask the assistant about what you are looking at: turns to the *agent*
+page with your cursor and selection noted; write the question and send it
+with Ctrl+Enter."
   (let ((editor (editor-context)))
-    (let ((text (read-string "Ask")))
-      (when (and text (not (string=? text "")))
-        (agent-show-question text editor)
-        (set! agent-busy? #t)
-        (message "Agent: answering (agent-show turns to it)")
-        (agent-send (list 'ask (cons 'text text) (cons 'editor editor)))))))
+    (agent-page!)
+    (unless (agent-page? editor)
+      (set! agent-pending-editor editor)
+      (output-append agent-buffer (agent-about editor)))
+    (agent-turn-to-page)))
+
+(define-command (agent-send-input)
+  "Send what you wrote on the *agent* page."
+  (let ((text (string-trim-both (output-take-input agent-buffer))))
+    (if (string=? text "")
+        (message "Agent: write a question after the >")
+        (let ((editor agent-pending-editor))
+          (set! agent-pending-editor '())
+          (output-append agent-buffer "\n\n")
+          (set! agent-busy? #t)
+          (agent-send (list 'ask (cons 'text text) (cons 'editor editor)))))))
+
+(define-command (agent-ctrl-enter)
+  "Ctrl+Enter: send on the *agent* page, a new line below elsewhere."
+  (if (agent-page? (editor-context))
+      (agent-send-input)
+      (open-line-below)))
 
 (define-command (agent-show)
-  "Show the *agent* buffer."
-  (output-buffer agent-buffer #t))
+  "Turn to the *agent* page."
+  (agent-turn-to-page))
 
 (define-command (agent-restart)
   "End the harness; it starts again with the next question. A turn that
@@ -95,11 +134,12 @@ was running continues from its saved chat when you ask again."
     ((queued) (message "Agent: added to the running turn"))
     ((done)
      (set! agent-busy? #f)
-     (output-append agent-buffer "\n")
-     (message "Agent: the answer is in *agent*"))
+     (output-append agent-buffer "\n\n> ")
+     (unless (agent-page? (editor-context))
+       (message "Agent: the answer is in *agent*")))
     ((error)
      (set! agent-busy? #f)
-     (output-append agent-buffer (format "\n[stopped: ~a]\n" (cadr datum)))
+     (output-append agent-buffer (format "\n[stopped: ~a]\n\n> " (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
     ((confirm)
      (let ((yes (confirm "The agent asks" (caddr datum) "Go on")))
@@ -121,6 +161,10 @@ was running continues from its saved chat when you ask again."
       (when agent-busy?
         (set! agent-busy? #f)
         (message "Agent: the harness ended (~a)" code)))))
+
+;; Ctrl+Enter sends on the agent page (a Scheme command now instead of the
+;; built-in, so it can tell where it is).
+(bind! cua-map "Ctrl+Enter" 'agent-ctrl-enter)
 
 ;; The sign in the status line: add agent to set-status-line! to see it.
 (define-status-segment (agent)

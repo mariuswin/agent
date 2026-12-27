@@ -29,10 +29,13 @@ Needs Hubert's `agent` branch (child processes, output buffers,
 (bind! global-map "Alt+KeyA" 'agent-ask)
 ```
 
-Select some code, press Alt+A, type the question: the answer streams into
-the `*agent*` buffer, a page of its own that stays put until you turn to
-it. `agent-show` shows that buffer, `agent-restart` ends
-the harness. The status segment `agent` shows a sign while it works.
+The chat is the page `*agent*`. You write after the last `>` and send with
+Ctrl+Enter; the answer streams in below, and anything you write meanwhile
+stays under it. Earlier questions and answers are protected. Alt+A from
+your code turns to the page with your selection noted (`[file, lines 3-5]`)
+and sends it with the next question. `agent-show` turns to the page,
+`agent-restart` ends the harness. Ctrl+Enter elsewhere still opens a line
+below. The status segment `agent` shows a sign while it works.
 
 ## In a terminal
 

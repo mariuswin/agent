@@ -45,10 +45,12 @@ SPEC.md, which used Pi as the engine.
   describes, without a socket file; Hubert's new primitive is a generic
   child process that talks in lines (`process-start`, `process-send`,
   hooks `process-output` and `process-exit`).
-- **The chat buffer is read-only output for now.** You ask with
-  `agent-ask` (a prompt); the question, the selection it refers to and the
-  streamed answer go into the buffer `*agent*` (`agent-show` turns to it).
-  Typing into the chat buffer itself can follow with step 4.
+- **The chat is a page you write on.** You write after the last `>` and
+  send with Ctrl+Enter (decided with the user: Ctrl+Enter is the general
+  "send"). Earlier text is protected; an answer goes in above what you
+  write meanwhile. Alt+A from code turns to the page and notes the
+  selection, which goes with the next message. While an answer streams,
+  undo on the page covers only what you typed since the last output.
 - **The harness starts through `nix run`.** The option `agent-command`
   defaults to `nix run <repo> -- --serve` with the chosen provider, so
   nothing is installed.
