@@ -24,6 +24,7 @@
             #!${pkgs.runtimeShell}
             export GUILE_LOAD_PATH="${pkgs.lib.concatMapStringsSep ":" (p: "${p}/share/guile/site/3.0") (libs pkgs)}"
             export GUILE_LOAD_COMPILED_PATH="${pkgs.lib.concatMapStringsSep ":" (p: "${p}/lib/guile/3.0/site-ccache") (libs pkgs)}"
+            export PATH="${pkgs.libsecret}/bin:\$PATH"
             exec ${pkgs.guile}/bin/guile --no-auto-compile -e main -s $out/share/agent/bin/agent "\$@"
             EOF
             chmod +x $out/bin/agent
@@ -36,7 +37,7 @@
         default = pkgs.mkShell {
           # Guile's setup hook puts guile-gnutls and guile-json on
           # GUILE_LOAD_PATH and GUILE_LOAD_COMPILED_PATH.
-          nativeBuildInputs = [ pkgs.guile pkgs.pkg-config ];
+          nativeBuildInputs = [ pkgs.guile pkgs.pkg-config pkgs.libsecret ];
           buildInputs = [ pkgs.guile ] ++ libs pkgs;
         };
       });

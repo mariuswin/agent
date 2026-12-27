@@ -6,11 +6,12 @@ SPEC.md, which used Pi as the engine.
 
 ## Step 1 (the loop as a Guile script)
 
-- **API key from the environment, not ~/pass.** This machine (NixOS) has no
-  ~/pass yet. The harness reads `OPENAI_API_KEY`, which `app-secret run
-  OPENAI_API_KEY -- bin/agent` supplies from KeePassXC. It is still never
-  written to a file or put into a chat. Switch to ~/pass on the Guix
-  machine.
+- **API keys from KeePassXC, not ~/pass.** This machine (NixOS) has no
+  ~/pass yet. The harness reads the key when it starts from the Secret
+  Service (KeePassXC), from the entry Pi already uses (`service=pi`,
+  `provider=NAME`, via `secret-tool`), or from the provider's environment
+  variable. It is never written to a file or put into a chat. Switch to
+  ~/pass on the Guix machine.
 - **Tools are defined in the harness for now.** The spec's tools are
   Hubert commands with `#:ai`, checked by Hubert. Hubert is not connected
   until step 2, so step 1 has its own `read_file` in `(agent tools)`. It
@@ -49,8 +50,8 @@ SPEC.md, which used Pi as the engine.
   streamed answer go into the buffer `*agent*` (`agent-show` turns to it).
   Typing into the chat buffer itself can follow with step 4.
 - **The harness starts through `nix run`.** The option `agent-command`
-  defaults to `app-secret run OPENAI_API_KEY -- nix run <repo> -- --serve`,
-  so nothing is installed.
+  defaults to `nix run <repo> -- --serve` with the chosen provider, so
+  nothing is installed.
 
 ## Ahead of the build order
 

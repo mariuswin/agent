@@ -20,7 +20,9 @@
   (SPEC.md).
 - This machine is NixOS: `nix develop -c make check` runs the tests (Guile,
   guile-gnutls, guile-json come from flake.nix). Secrets: never print an
-  API key; keys come from `app-secret run NAME --` (OPENAI_API_KEY).
+  API key. The harness reads provider keys itself from KeePassXC (Secret
+  Service entries `service=pi provider=zai|redpill|openai`, the ones Pi
+  uses); `app-secret` does not see those entries.
 - Don't invent requirements. Plain text files. Commit logically (never
   commit secrets; the repository is public at github.com/mariuswin/agent).
   Tests must pass before a commit.

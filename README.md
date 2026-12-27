@@ -38,17 +38,22 @@ the harness. The status segment `agent` shows a sign while it works.
 
 ```sh
 nix develop
-app-secret run OPENAI_API_KEY -- bin/agent "What does flake.nix set up?"
-app-secret run OPENAI_API_KEY -- bin/agent       # continue, then a prompt
+bin/agent "What does flake.nix set up?"
+bin/agent                # continue, then a prompt
 ```
 
 Other providers through their Chat Completions API: RedPill (the TEE
 provider; models `phala/...`) and Z.ai (GLM):
 
 ```sh
-AGENT_PROVIDER=redpill app-secret run REDPILL_API_KEY -- bin/agent "..."
-AGENT_PROVIDER=zai app-secret run ZAI_API_KEY -- bin/agent "..."
+AGENT_PROVIDER=redpill bin/agent "..."
+AGENT_PROVIDER=zai bin/agent "..."
 ```
+
+The key comes from KeePassXC through the Secret Service, from the entry
+Pi uses (attributes `service=pi`, `provider=openai|redpill|zai`), or from
+`OPENAI_API_KEY`, `REDPILL_API_KEY`, `ZAI_API_KEY` if set. It is read at
+start and never written anywhere.
 
 In Hubert: `(set-option! 'agent-provider 'redpill)`.
 

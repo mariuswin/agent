@@ -12,17 +12,19 @@
 ;;;
 ;;; The chat is the current chat of this folder's notebook under ~/chats
 ;;; unless --chat names a file. Settings come from the environment:
-;;; AGENT_PROVIDER (openai, the default; redpill; zai), its key
-;;; (OPENAI_API_KEY, REDPILL_API_KEY or ZAI_API_KEY; e.g.
-;;; app-secret run REDPILL_API_KEY -- agent), AGENT_MODEL, AGENT_BASE_URL,
-;;; AGENT_CHATS.
+;;; AGENT_PROVIDER (openai, the default; redpill; zai), AGENT_MODEL,
+;;; AGENT_BASE_URL, AGENT_CHATS. The provider's key comes from its variable
+;;; (OPENAI_API_KEY, REDPILL_API_KEY, ZAI_API_KEY) or else from the Secret
+;;; Service (KeePassXC), where Pi keeps it: service=pi, provider=NAME. It is
+;;; read when the harness starts and never written anywhere.
 
 (eval-when (expand load eval)
   (let ((root (dirname (dirname (canonicalize-path (car (command-line)))))))
     (set! %load-path (cons root %load-path))))
 
 (use-modules (agent loop) (agent model) (agent store) (agent context) (agent serve)
-             (ice-9 rdelim) (ice-9 match) (ice-9 format))
+             (ice-9 rdelim) (ice-9 match) (ice-9 format) (ice-9 popen)
+             (ice-9 textual-ports))
 
 (define default-model "gpt-5.2")
 
@@ -80,6 +82,27 @@
       (exit 2))
     p))
 
+(define (secret-service-key name)
+  "The key Pi keeps for provider NAME in the Secret Service (KeePassXC):
+the item with service=pi and provider=NAME, or #f."
+  (false-if-exception
+   (let* ((port (open-pipe* OPEN_READ "secret-tool" "lookup" "service" "pi"
+                            "provider" (symbol->string name)))
+          (key (string-trim-both (get-string-all port)))
+          (status (close-pipe port)))
+     (and (zero? (status:exit-val status))
+          (not (string-null? key))
+          key))))
+
+(define (provider-key)
+  "The provider's key: its environment variable, else the Secret Service."
+  (match (provider)
+    ((name var . _)
+     (let ((env (getenv var)))
+       (if (and env (not (string-null? env)))
+           env
+           (secret-service-key name))))))
+
 (define (make-model key)
   (match (provider)
     ((name var model url adapter)
@@ -101,13 +124,13 @@
       (((? (lambda (a) (string-prefix? "-" a)))) (usage))
       (words
        (let* ((var (cadr (provider)))
-              (key (getenv var)))
-         (unless (and key (not (string-null? key)))
-           (format (current-error-port) "~a is not set (app-secret run ~a -- agent ...)~%"
-                   var var)
-           (when serve?
-             (write `(error ,(string-append var " is not set"))) (newline))
-           (exit 2))
+              (key (provider-key)))
+         (unless key
+           (let ((msg (format #f "no key: set ~a, or keep one in KeePassXC with service=pi provider=~a"
+                              var (car (provider)))))
+             (format (current-error-port) "~a~%" msg)
+             (when serve? (write `(error ,msg)) (newline))
+             (exit 2)))
          (let* ((model (make-model key))
                 (chat (open-chat model #:file (and file (canonicalize-path* file)))))
            (cond

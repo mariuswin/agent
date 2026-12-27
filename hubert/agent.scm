@@ -22,17 +22,13 @@ Takes effect when the harness starts next (agent-restart)."
   '(openai redpill zai))
 
 (define (agent-default-command)
-  (let ((key (case (option 'agent-provider)
-               ((redpill) "REDPILL_API_KEY")
-               ((zai) "ZAI_API_KEY")
-               (else "OPENAI_API_KEY"))))
-    (list "app-secret" "run" key "--"
-          "env" (string-append "AGENT_PROVIDER=" (symbol->string (option 'agent-provider)))
-          "nix" "run" agent-root "--" "--serve")))
+  ;; The harness reads the provider's key from KeePassXC itself.
+  (list "env" (string-append "AGENT_PROVIDER=" (symbol->string (option 'agent-provider)))
+        "nix" "run" agent-root "--" "--serve"))
 
 (define-option agent-command #f
   "The harness to start, a program and its arguments, or #f for the
-default (app-secret with the provider's key, then nix run). It must speak
+default (nix run with the provider). It must speak
 the protocol of agent/serve.scm on stdin and stdout.")
 
 (define agent-process 4711)             ; the process id for Hubert
