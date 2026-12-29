@@ -7,7 +7,7 @@ Dec 26, 2026 · @Marius
 There is one assistant. It works inside Hubert, on the same buffers, commands and kinds as you, and it keeps one notebook per folder.
 
 - **The harness is a small Guile program of your own.** All its tools are Hubert’s Guile commands.
-- **Each folder has a `brief.md`,** a page with what matters now. It is the agent’s memory for that folder.
+- **Each folder has a `brief.org`,** a page with what matters now. It is the agent’s memory for that folder.
 - **Changing folder changes the notebook.** The agent opens that folder’s brief and chat and leaves the others alone.
 - **Background jobs run in parallel,** each on its own copy of a project. They report to you and never talk to each other.
 - **Two models stay apart:** GPT for general work, and a model in a trusted execution environment (TEE) for mail and anything confidential.
@@ -124,11 +124,15 @@ A notebook is a folder in `~/chats` that mirrors one of your own folders.
 
 ```text
 ~/chats/projects/hubert/
-├── brief.md         what matters now, one page at most
+├── brief.org        what matters now, one page at most
+├── tasks.org        the folder's tasks, edited by you and the agent
+├── inbox.org        notes from other notebooks, read at the next turn
 ├── current.scm      the chat, one message per line
 ├── jobs/            background jobs started here
 └── old/             archived chats, still searchable
 ```
+
+Briefs, tasks and the inbox are Org, because Markdown is not powerful enough for them. `~/chats` is a git repository, committed after every finished piece of work.
 
 A notebook appears the first time you talk to the agent in a folder. Inside a project it belongs to the project’s top folder. Everything else shares one notebook for your home folder.
 
@@ -136,18 +140,32 @@ A notebook appears the first time you talk to the agent in a folder. Inside a pr
 
 The brief holds what the agent needs to pick up the work, not everything that was said.
 
-```markdown
-# Hubert
-Goal: move the picker from Chez to Guile.
-State: filtering works, the preview does not.
-Decided: prompts instead of callbacks, because `pick` must suspend.
-Next: fix the preview, then run the picker tests.
-Open: keep the old fuzzy matcher?
+```org
+#+TITLE: Hubert
+#+RELATED: schemium, page, schemer
+#+MODEL: openai/gpt-5.2
+* Goal
+Move the picker from Chez to Guile.
+* State
+Filtering works, the preview does not.
+* Decided
+Prompts instead of callbacks, because `pick` must suspend.
+* Next
+Fix the preview, then run the picker tests.
+* Open
+Keep the old fuzzy matcher?
 ```
+
+- `#+RELATED:` names related projects. A new chat starts from its brief, its open tasks and the first lines of the related projects’ briefs.
+- `#+MODEL:` is the model of the folder’s chats; `agent-model` changes it.
 
 - The agent updates it when a piece of work is finished, when you leave the folder after changes, and before a chat is archived.
 - You can edit it like any note. Your version wins.
 - It is limited to one page. Old items are dropped, since the chats still hold them.
+
+### Notes between notebooks
+
+The agent (or you) leaves a note for another project in its `inbox.org`, an Org heading marked TODO. That project’s chat reads new notes with its next message and marks them DONE.
 
 ### Changing folder
 

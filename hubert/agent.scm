@@ -25,14 +25,46 @@
     (if f (path-parent (path-parent f)) (string-append (home-directory) "/Sync/Code/schemer"))))
 
 (define-option agent-provider 'openai
-  "The model provider: openai (GPT), redpill (the TEE provider) or zai.
-Takes effect when the harness starts next (agent-restart)."
-  '(openai redpill zai))
+  "The provider of models named without one (\"gpt-5.2\"): openai (GPT),
+openrouter, redpill (the TEE provider), zai, ollama or llamacpp (local
+servers). Takes effect when the harness starts next (agent-restart)."
+  '(openai openrouter redpill zai ollama llamacpp))
+
+(define-option agent-model #f
+  "The model of a folder whose brief names none, as \"provider/model\"
+(\"zai/glm-5.1\", \"openrouter/qwen/qwen3-coder\", \"ollama/qwen3\"), or #f
+for the provider's default. agent-model sets one folder's model.")
+
+(define-option agent-trusted-model "redpill"
+  "The model a private folder's chats use, and the only one (see private!).")
+
+(define-option agent-monthly-limit #f
+  "Dollars a month; at the limit the agent sends no more requests until you
+raise it. #f: no limit.")
+
+(define-option agent-prices #f
+  "A file of prices for models the harness has none for: lines of
+(\"provider/model\" input cached-input output), dollars per million tokens.")
+
+(define agent-private-folders '())
+
+(define (private! . folders)
+  "Make FOLDERS private: their chats use only agent-trusted-model, and
+what is in them stays out of other chats. Takes effect at agent-restart."
+  (set! agent-private-folders (append agent-private-folders folders)))
 
 (define (agent-default-command)
-  ;; The harness reads the provider's key from KeePassXC itself.
-  (list "env" (string-append "AGENT_PROVIDER=" (symbol->string (option 'agent-provider)))
-        "nix" "run" agent-root "--" "--serve"))
+  ;; The harness reads the providers' keys from passage or KeePassXC itself.
+  (append
+   (list "env" (string-append "AGENT_PROVIDER=" (symbol->string (option 'agent-provider)))
+         (string-append "AGENT_TRUSTED_MODEL=" (option 'agent-trusted-model))
+         (string-append "AGENT_PRIVATE=" (join-strings (map expand-home agent-private-folders) ":")))
+   (if (option 'agent-model) (list (string-append "AGENT_MODEL=" (option 'agent-model))) '())
+   (if (option 'agent-monthly-limit)
+       (list (format "AGENT_MONTHLY_LIMIT=~a" (option 'agent-monthly-limit)))
+       '())
+   (if (option 'agent-prices) (list (string-append "AGENT_PRICES=" (expand-home (option 'agent-prices)))) '())
+   (list "nix" "run" agent-root "--" "--serve")))
 
 (define-option agent-command #f
   "The harness to start, a program and its arguments, or #f for the
@@ -143,6 +175,16 @@ selection."
   "Turn to the *agent* page."
   (agent-turn-to-page))
 
+(define-command (agent-model model)
+  "Choose the model of this folder's chats, as \"provider/model\" (written
+on the #+MODEL: line of its brief)."
+  (agent-send (list 'model model (cons 'editor (editor-context)))))
+
+(define-command (agent-notebook)
+  "Show this folder's notebook: brief.org, tasks.org, inbox.org, the chat,
+old chats and jobs."
+  (agent-send (list 'notebook (cons 'editor (editor-context)))))
+
 (define-command (agent-restart)
   "End the harness; it starts again with the next question. A turn that
 was running continues from its saved chat when you ask again."
@@ -174,6 +216,9 @@ was running continues from its saved chat when you ask again."
      (set-agent-cursor! #f)
      (output-append agent-buffer (format "\n[stopped: ~a]\n\n> " (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
+    ((status) (set! agent-status (cdr datum)))
+    ((note) (message "Agent: ~a" (cadr datum)))
+    ((notebook) (open-folder (cadr datum)))
     ((call)
      ;; The agent calls a command: Hubert checks and runs it (ai-call), and
      ;; may ask you first.
@@ -206,6 +251,82 @@ was running continues from its saved chat when you ask again."
 (bind! cua-map "Ctrl+Enter" 'agent-ctrl-enter)
 (bind! cua-map "Escape" 'agent-escape)
 
-;; The sign in the status line: add agent to set-status-line! to see it.
+;; The status line: add agent to set-status-line! to see it. It shows the
+;; folder's model, the size and cost of its chat, and what the month cost
+;; when there is a limit: "glm-5.1 12k $0.04", "agent… gpt-5.2 48k $0.31
+;; month $12.10/50".
+(define agent-status '())               ; from the harness's (status ...) events
+
+(define (agent-status-ref key) (let ((e (assq key agent-status))) (and e (cdr e))))
+
+(define (agent-money x) (format "$~,2f" x))
+
 (define-status-segment (agent)
-  (if agent-busy? "agent…" ""))
+  (let ((model (agent-status-ref 'model)))
+    (if (not model)
+        (if agent-busy? "agent…" "")
+        (let* ((short (let ((i (string-index model #\/)))
+                        (if i (substring model (+ i 1) (string-length model)) model)))
+               (tokens (or (agent-status-ref 'tokens) 0))
+               (cost (agent-status-ref 'cost))
+               (limit (agent-status-ref 'limit))
+               (jobs (or (agent-status-ref 'jobs) 0)))
+          (join-strings
+           (filter (lambda (s) (not (string=? s "")))
+                   (list (if agent-busy? "agent…" "")
+                         (if (agent-status-ref 'private) (string-append short " (private)") short)
+                         (if (> tokens 0) (format "~ak" (quotient (+ tokens 500) 1000)) "")
+                         (if (and cost (> tokens 0))
+                             (string-append (agent-money cost) (if (agent-status-ref 'cost-known) "" "+?"))
+                             "")
+                         (if limit
+                             (format "month ~a/~a" (agent-money (or (agent-status-ref 'month) 0)) limit)
+                             "")
+                         (if (> jobs 0) (format "jobs ~a" jobs) "")))
+           " ")))))
+
+;; The numbers follow the folder you are in, while the harness runs.
+(define agent-status-folder #f)
+
+(define (agent-refresh-status!)
+  (when agent-running?
+    (let ((dir (false-if-exception (project-root (current-directory*)))))
+      (unless (equal? dir agent-status-folder)
+        (set! agent-status-folder dir)
+        (agent-send (list 'status (cons 'editor (editor-context))))))))
+
+(add-hook! 'tick agent-refresh-status!)
+(add-hook! 'dired-visit (lambda (dir) (agent-refresh-status!)))
+
+;;; Kinds: the briefs of all folders, (q 'brief "picker")
+
+(define (agent-chats-folder) (string-append (home-directory) "/chats"))
+
+(define (agent-private-brief? path)
+  ;; A brief in the notebook of a private folder.
+  (let ((home (home-directory)))
+    (exists (lambda (f)
+              (let* ((f (expand-home f))
+                     (mirror (if (under? f home)
+                                 (string-append (agent-chats-folder) (substring f (string-length home) (string-length f)))
+                                 (string-append (agent-chats-folder) "/root" f))))
+                (under? path mirror)))
+            agent-private-folders)))
+
+(define-kind 'brief
+  #:paths (lambda ()
+            (filter (lambda (p) (string=? (path-last p) "brief.org"))
+                    (walk-files (agent-chats-folder) '("brief.org"))))
+  #:fields (lambda (path)
+             (let ((project (path-last (path-parent path))))
+               (if (and (agent-call?) (agent-private-brief? path))
+                   ;; The agent sees a private folder's brief by name only.
+                   `((title . ,project) (project . ,project) (private . #t) (text . ""))
+                   (let ((lines (read-lines path 30)))
+                     `((title . ,(note-title path lines))
+                       (project . ,project)
+                       (related . ,(let ((r (exists (lambda (l) (and (string-prefix? "#+RELATED:" l)
+                                                                       (substring l 10 (string-length l))))
+                                                    lines)))
+                                     (if r (split-tags r) '())))
+                       (changed . ,(mtime path))))))))

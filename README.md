@@ -9,9 +9,10 @@ harness is a small Guile program of its own.
 Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>);
 decisions made since are below.
 
-**Status:** build steps 1 to 4 of 8. The loop streams answers, runs
-tools, retries lost connections and continues after a crash; the chat is
-a page in Hubert you write on. In Hubert the tools are Hubert's commands
+**Status:** build steps 1 to 5 of 8, with parts of 7 and 8 (below). The
+loop streams answers, runs tools, retries lost connections and continues
+after a crash; the chat is a page in Hubert you write on. Each folder has
+a notebook with a brief, tasks and an inbox, and its own model. In Hubert the tools are Hubert's commands
 with `#:ai`, checked by Hubert on every call: `eval-scheme` runs a short
 Guile program with `q` in Guile's sandbox, `read-file` reads a buffer
 with your unsaved text, `propose-edit` changes a buffer as a proposal you
@@ -25,8 +26,11 @@ In `~/.config/hubert/init.scm`:
 
 ```scheme
 (load "/home/marius/Sync/Code/schemer/hubert/agent.scm")
-(set-option! 'agent-provider 'zai)      ; or 'redpill, 'openai
+(set-option! 'agent-model "zai/glm-5.1")     ; where a brief names no model
+(set-option! 'agent-monthly-limit 50)        ; dollars; #f for none
+(private! "~/Phone" "~/Sync/Mail")           ; only the trusted model there
 (bind! global-map "Alt+KeyA" 'agent-ask)
+(set-status-line! 'text '(modified name) '(agent position))
 ```
 
 The chat is the page `*agent*`. Write after the last `>` and send with
@@ -34,8 +38,12 @@ Ctrl+Enter; the answer streams in below. Earlier questions and answers
 are protected, and what you write while it answers stays under the
 answer. Alt+A from your code turns to the page and notes your selection,
 which goes with the next question. `agent-show` turns to the page,
-`agent-restart` ends the harness, and the status segment `agent` shows
-when it is working. Escape on the page (or `agent-stop` anywhere) stops
+`agent-restart` ends the harness (options take effect when it starts
+again). The status segment `agent` shows the folder's model, the size and
+cost of its chat, the month against the limit, running jobs, and `agent…`
+while it works. `agent-model` sets the folder's model, `agent-notebook`
+shows the folder's notebook in the file browser, and `(q 'brief "word")`
+searches the briefs of all folders. Escape on the page (or `agent-stop` anywhere) stops
 a running turn.
 
 The agent's edits arrive as proposals in the buffer: the new text marked,
@@ -56,16 +64,77 @@ AGENT_PROVIDER=redpill bin/agent "..."
 
 | Setting | Meaning |
 | --- | --- |
-| `AGENT_PROVIDER` | `openai` (Responses API), `redpill` (the TEE provider), `zai` (GLM); the last two use Chat Completions |
-| `AGENT_MODEL` | Defaults: `gpt-5.2`, `phala/deepseek-flash-uncensored-latest`, `glm-5.1` |
-| `AGENT_BASE_URL`, `AGENT_CHATS` | Another endpoint; another place for the notebooks than `~/chats` |
+| `AGENT_MODEL` | The model where a brief names none, `provider/model` |
+| `AGENT_PROVIDER` | The provider of a model named without one (default `openai`) |
+| `AGENT_TRUSTED_MODEL` | The model of private folders (default `redpill`) |
+| `AGENT_PRIVATE` | Private folders, separated by colons |
+| `AGENT_MONTHLY_LIMIT` | Dollars a month |
+| `AGENT_PRICES` | A file of `("provider/model" input cached output)` lines, dollars per million tokens |
+| `AGENT_BASE_URL`, `OLLAMA_BASE_URL`, ... | Another endpoint, for all providers or one |
+| `AGENT_CHATS` | Another place for the notebooks than `~/chats` |
 
-The key is read at start from KeePassXC (the Secret Service entry with
-`service=pi`, `provider=NAME`), or from `OPENAI_API_KEY`,
-`REDPILL_API_KEY` or `ZAI_API_KEY`. It is never written anywhere.
+A model needs only its name. The providers are ready-made:
 
-The chat is `current.scm` in the folder's notebook: the project's top
-folder mirrored under `~/chats`, or `--chat FILE`.
+| Provider | API | Default model | Key |
+| --- | --- | --- | --- |
+| `openai` | Responses | `gpt-5.2` | `api/openai` |
+| `openrouter` | Chat Completions | `openai/gpt-5.2` | `api/openrouter` |
+| `redpill` (TEE) | Chat Completions | `phala/deepseek-flash-uncensored-latest` | `api/redpill` |
+| `zai` | Chat Completions | `glm-5.1` | `api/zai` |
+| `ollama` | Chat Completions, `localhost:11434` | `qwen3` | none |
+| `llamacpp` | Chat Completions, `localhost:8080` (llama-server) | `local` | none |
+
+So `openrouter/qwen/qwen3-coder`, `ollama/llama3.3` or just `zai` are model
+names. A key is read the first time its provider is used, from passage
+(`passage show api/NAME`, the file `~/pass/api/NAME.age`), else from the
+provider's variable (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
+`REDPILL_API_KEY`, `ZAI_API_KEY`), else from KeePassXC (the Secret Service
+entry with `service=pi`, `provider=NAME`). It is kept in memory only.
+
+The chat is `current.scm` in the folder's notebook, or `--chat FILE`.
+
+## Notebooks
+
+A notebook is a folder under `~/chats` that mirrors one of yours:
+
+| File | What |
+| --- | --- |
+| `brief.org` | What matters now, one page at most. `#+RELATED:` names related projects, `#+MODEL:` the model |
+| `tasks.org` | Tasks, Org headings: `TODO NEXT WAITING \| DONE CANCELLED` |
+| `inbox.org` | Notes from other notebooks or from you; a `* TODO` heading is unread |
+| `current.scm` | The chat |
+| `old/` | Archived chats |
+
+A folder uses the notebook of the nearest folder above it (or itself)
+that has a brief, is private, or is a project's top folder (git);
+everything else uses the home notebook `~/chats`. So a folder that is not
+a project gets a notebook of its own when you write its `brief.org`.
+
+- **A chat starts from the brief:** its first message holds the brief,
+  the open tasks, and the first lines of the related projects' briefs (a
+  private project by name only). It stays the same for the whole chat, so
+  the prompt cache keeps working.
+- **The agent updates the brief** with `edit-notebook` when a piece of
+  work is finished, and on its own (a short turn with only that tool)
+  when you ask in another folder after it worked here, and before a chat
+  is archived. Its edits must match the text as it is, so yours win; a
+  brief over one page (60 lines) is refused.
+- **Chats stay small:** a chat over 60,000 tokens is archived to `old/`
+  and continued with the brief and its last messages; one untouched for
+  three days is archived and a new one starts.
+- **Notes:** `leave-note` writes into another project's `inbox.org`. That
+  chat reads new notes with its next message and marks them DONE. A
+  private chat leaves no notes outside private folders.
+- **History:** `~/chats` is a git repository (made the first time),
+  committed after every turn and brief update. `results/` stays out.
+- **Costs:** each request is a line in `~/chats/costs/YYYY-MM.scm`, with
+  its tokens and dollars. Local servers cost nothing and OpenRouter says
+  what a request cost; other prices come from `agent-prices`, and a model
+  without one counts tokens only (the status line shows `+?`). At the
+  monthly limit no more requests go out.
+- **Private folders** (`private!`, `AGENT_PRIVATE`) are notebooks of
+  their own whose chats use only the trusted model; `agent-model` cannot
+  change that.
 
 ## Decisions
 
@@ -89,7 +158,17 @@ folder mirrored under `~/chats`, or `--chat FILE`.
 - **Escape stops** a turn, on the chat page only (elsewhere it keeps its
   job); `agent-stop` works everywhere. Messages sent during a stopped
   turn stay in the chat for the next one.
-- **Keys come from KeePassXC** until there is `~/pass`.
+- **Keys come from passage first,** then the environment, then
+  KeePassXC, each the first time a provider is used (not all at start:
+  a model you never use asks for no key).
+- **Briefs, tasks and the inbox are Org,** not Markdown.
+- **The brief is part of the instructions,** stored as the chat's first
+  message, so it stays as it was when the chat started.
+- **The notebook's own tools** (`edit-notebook`, `leave-note`) run in the
+  harness, beside Hubert's commands: the harness writes only to its
+  notebooks.
+- **Settings are Hubert options** passed to the harness when it starts;
+  in a terminal they are environment variables.
 - **The Chat Completions adapter came early** (RedPill, Z.ai). It has no
   attestation check and no labels yet, so real mail stays out until
   step 8.
@@ -102,7 +181,10 @@ folder mirrored under `~/chats`, or `--chat FILE`.
 | `agent/model.scm` | One adapter per API, retries |
 | `agent/http.scm` | A streaming HTTPS POST read as server-sent events, with a watchdog |
 | `agent/context.scm` | What is sent, in a fixed order; large results saved as files |
-| `agent/store.scm` | Notebooks and chats, one message per line |
+| `agent/store.scm` | Which notebook a folder uses; chats, one message per line |
+| `agent/notebook.scm` | Briefs, tasks, the inbox, the notebook's tools, the git history |
+| `agent/providers.scm` | Models by name, keys, prices |
+| `agent/costs.scm` | The cost of each request, the monthly limit |
 | `agent/tools.scm` | The tools: Hubert's commands in Hubert, `read_file` in a terminal |
 | `agent/serve.scm` | The harness as Hubert's child process: Scheme data on stdin and stdout |
 | `hubert/agent.scm` | Hubert's side: the `*agent*` page, its commands, and passing the agent's calls to `ai-call` |
@@ -114,4 +196,6 @@ nix develop -c make check
 ```
 
 They run the loop against a small mock server, dropped and stalled
-connections included.
+connections included, with stand-ins for passage and KeePassXC.
+`tests/hubert.scm` loads `hubert/agent.scm` into Hubert's own Scheme
+(from `~/Sync/Code/hubert`, or `HUBERT`) with the editor played by stubs.

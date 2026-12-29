@@ -1,9 +1,10 @@
 # schemer: notes for Claude
 
 - The user's spec is `Agent spec one assistant, a brief per folder/Agent
-  spec one assistant, a brief per folder.md` (with its image). Don't edit
-  it; decisions that differ from it go into the README's "Decisions"
-  section, briefly. Work follows the spec's build order.
+  spec one assistant, a brief per folder.md` (with its image). Change it
+  only where the user decided otherwise (e.g. brief.org instead of
+  brief.md); other decisions go into the README's "Decisions" section,
+  briefly. Work follows the spec's build order (the user moved jobs up).
 - The harness is our own Guile program (modules under `agent/`), in its
   own process, started by Hubert later. It does not depend on Pi; Pi is
   only a reference for streaming, retries and loop limits.
@@ -22,7 +23,9 @@
   guile-gnutls, guile-json come from flake.nix). Secrets: never print an
   API key. The harness reads provider keys itself from KeePassXC (Secret
   Service entries `service=pi provider=zai|redpill|openai`, the ones Pi
-  uses); `app-secret` does not see those entries.
+  uses) after passage (`~/pass/api/NAME.age`) and the environment;
+  `app-secret` does not see those entries. Tests use stand-ins for
+  passage and secret-tool and must never reach a real key.
 - Don't invent requirements. Plain text files. Commit logically (never
   commit secrets; the repository is public at github.com/mariuswin/schemer).
   Tests must pass before a commit.

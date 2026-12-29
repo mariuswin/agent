@@ -1,0 +1,92 @@
+;;; hubert/agent.scm against Hubert's own Scheme, with the editor played
+;;; by stubs (as in Hubert's scheme/tests/run.scm). HUBERT is Hubert's
+;;; checkout (default ~/Sync/Code/hubert); without it these tests are skipped.
+;;; Run: guile --no-auto-compile -s tests/hubert.scm  (make check runs it)
+
+(use-modules (srfi srfi-64) (ice-9 match))
+
+(define hubert (or (getenv "HUBERT")
+                   (string-append (getenv "HOME") "/Sync/Code/hubert")))
+(define here (dirname (current-filename)))
+
+(unless (file-exists? (string-append hubert "/scheme/hubert/core.scm"))
+  (display "tests/hubert.scm: no Hubert checkout; skipped\n")
+  (exit 0))
+
+(define tmp (string-append (or (getenv "TMPDIR") "/tmp") "/schemer-hubert-test-" (number->string (getpid))))
+(define home (string-append tmp "/home"))
+(define (mkdir-p d) (unless (file-exists? d) (mkdir-p (dirname d)) (mkdir d)))
+(define (write-file path text)
+  (mkdir-p (dirname path))
+  (call-with-output-file path (lambda (p) (display text p))))
+
+(write-file (string-append home "/chats/code/alpha/brief.org")
+            "#+TITLE: Alpha\n#+RELATED: beta, gamma\n* Goal\nMove the picker.\n")
+(write-file (string-append home "/chats/health/brief.org")
+            "#+TITLE: Health\n* Goal\nSecret test phrase.\n")
+
+;; The editor, played by stubs.
+(define requests '())
+(define sent '())                       ; what went to the harness
+(define (%request d)
+  (set! requests (cons d requests))
+  (when (eq? (car d) 'process-send)
+    (set! sent (cons (call-with-input-string (caddr d) read) sent))))
+(define (%query q)
+  (case (car q)
+    ((home) home)
+    ((current-directory) (string-append home "/code/alpha"))
+    ((project-root) (string-append home "/code/alpha"))
+    ((editor-context) `((file ,(string-append home "/code/alpha/a.scm")) (name "a.scm")))
+    (else #f)))
+(define (%log s) #t)
+(define (%set-keymaps d) #t)
+(define (hubert-condition->string c)
+  (call-with-output-string (lambda (p) (write c p))))
+
+(for-each (lambda (f) (load (string-append hubert "/scheme/hubert/" f)))
+          '("core.scm" "kinds.scm" "ai.scm" "keys.scm" "ui.scm"))
+(load (string-append here "/../hubert/agent.scm"))
+
+(test-begin "hubert")
+
+(test-group "the command that starts the harness"
+  (set-option! 'agent-model "zai/glm-5.1")
+  (set-option! 'agent-monthly-limit 50)
+  (private! "~/health")
+  (let ((cmd (agent-default-command)))
+    (test-assert "the model" (member "AGENT_MODEL=zai/glm-5.1" cmd))
+    (test-assert "the limit" (member "AGENT_MONTHLY_LIMIT=50" cmd))
+    (test-assert "the private folders" (member (string-append "AGENT_PRIVATE=" home "/health") cmd))))
+
+(test-group "agent-model"
+  (agent-model "ollama/qwen3")
+  (match (car sent)
+    (('model name ('editor . ctx))
+     (test-equal "goes to the harness with the folder" "ollama/qwen3" name))
+    (other (test-assert "goes to the harness" #f))))
+
+(test-group "the status line"
+  (agent-event '(status (model . "zai/glm-5.1") (tokens . 12345) (cost . 0.04) (cost-known . #t)
+                        (month . 3.5) (limit . 50) (jobs . 0) (private . #f)))
+  (test-equal "model, size, cost, month" "glm-5.1 12k $0.04 month $3.50/50"
+    ((cdr (assq 'agent *status-segments*))))
+  (agent-event '(status (model . "redpill/phala/x") (tokens . 0) (cost . 0) (cost-known . #t)
+                        (limit . #f) (jobs . 2) (private . #t)))
+  (test-equal "private, jobs" "phala/x (private) jobs 2" ((cdr (assq 'agent *status-segments*)))))
+
+(test-group "the brief kind"
+  (test-equal "finds briefs" '("Alpha")
+    (map title (q 'brief "picker")))
+  (test-equal "their related projects" '("beta" "gamma")
+    (record-ref (car (q 'brief "Alpha")) 'related))
+  (parameterize ((agent-call? #t))
+    (test-equal "the agent finds a private brief by name only" '()
+      (q 'brief "Secret"))
+    (test-equal "but sees it is there" '("health")
+      (map title (q 'brief (lambda (r) (record-ref r 'private)))))))
+
+(define failures (test-runner-fail-count (test-runner-current)))
+(test-end "hubert")
+(system* "rm" "-rf" tmp)
+(exit (zero? failures))
