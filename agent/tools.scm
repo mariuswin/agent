@@ -1,8 +1,9 @@
 ;;; (agent tools): the tools the model may call.
 ;;;
 ;;; In Hubert every tool is a Hubert command with #:ai, and Hubert checks
-;;; each call. Until the harness talks to Hubert (step 2), it has the
-;;; tools defined here; step 1 has one, read_file.
+;;; each call: use-remote-tools! replaces the tools with Hubert's, whose
+;;; calls go back to Hubert. On its own, in a terminal, the harness has the
+;;; tools defined here: read_file.
 
 (define-module (agent tools)
   #:use-module (agent store)
@@ -14,7 +15,7 @@
   #:use-module (srfi srfi-9)
   #:export (define-tool tool? tool-name tool-description tool-parameters
             tool-schemas find-tool all-tools
-            call-tool
+            call-tool use-remote-tools!
             blocked-path?))
 
 (define-record-type <tool>
@@ -54,7 +55,11 @@ errors go back to the model as text, so it can correct itself."
           (lambda ()
             (let ((args (json-string->scm
                          (if (string-null? args-json) "{}" args-json))))
-              (cons 'ok ((tool-procedure tool) args))))
+              (let ((r ((tool-procedure tool) args)))
+                ;; A tool may answer (error . text) instead of raising.
+                (if (and (pair? r) (eq? (car r) 'error))
+                    (cons 'error (string-append "Error: " (cdr r)))
+                    (cons 'ok r)))))
           #:unwind? #t))))
 
 (define (exception->string e)
@@ -70,6 +75,34 @@ errors go back to the model as text, so it can correct itself."
   (raise-exception
    (make-exception (make-error) (make-exception-with-message
                                  (apply format #f fmt args)))))
+
+;;; Tools from Hubert
+
+(define (string-params params)
+  `((type . "object")
+    (properties . ,(map (lambda (p) (cons p '((type . "string")))) params))
+    (required . ,(list->vector params))))
+
+(define (argument->string v)
+  (cond ((string? v) v)
+        ((eq? v 'null) "")
+        (else (scm->json-string v))))
+
+(define (use-remote-tools! specs call)
+  "Replace the tools with SPECS, a list of (name doc (param ...)) from
+Hubert, in their order. (CALL name args) runs one, ARGS an alist of
+(param . string), and returns (ok . text) or (error . text)."
+  (set! tools
+        (reverse
+         (map (match-lambda
+                ((name doc params)
+                 (make-tool name doc (string-params params)
+                            (lambda (args)
+                              (match (call name (map (lambda (a) (cons (car a) (argument->string (cdr a))))
+                                                     args))
+                                (('ok . text) text)
+                                (('error . text) (cons 'error text)))))))
+              specs))))
 
 ;;; Paths
 

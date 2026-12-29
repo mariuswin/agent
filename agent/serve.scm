@@ -4,20 +4,25 @@
 ;;; event per line to stdout, all as Scheme data:
 ;;;
 ;;;   requests                              events
-;;;   (ask (text . "...") (editor . CTX))   (text "...")       streamed answer
-;;;   (answer ID #t)                        (tool NAME ARGS)   a tool runs
-;;;                                         (retry N SECONDS REASON)
+;;;   (ask (text . "...") (editor . CTX)    (text "...")       streamed answer
+;;;        (tools . TOOLS))                 (tool NAME ARGS)   a tool runs
+;;;   (answer ID #t)                        (call ID NAME ARGS) run it, Hubert
+;;;   (result ID ok|error TEXT)             (retry N SECONDS REASON)
 ;;;                                         (confirm ID QUESTION)
 ;;;                                         (queued)  (done)  (error MESSAGE)
 ;;;
-;;; CTX is Hubert's (editor-context). A message sent while a turn runs is
-;;; added after the current tool calls. The harness ends when stdin closes.
+;;; CTX is Hubert's (editor-context). TOOLS is Hubert's (ai-tools), a list
+;;; of (name doc (param ...)): with it the tools are Hubert's commands, and
+;;; every call goes back to Hubert as (call ...), which checks it and
+;;; answers (result ...). A message sent while a turn runs is added after
+;;; the current tool calls. The harness ends when stdin closes.
 
 (define-module (agent serve)
   #:use-module (agent loop)
   #:use-module (agent model)
   #:use-module (agent context)
   #:use-module (agent store)
+  #:use-module (agent tools)
   #:use-module (ice-9 match)
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 threads)
@@ -38,17 +43,33 @@
 (define answer-ready (make-condition-variable))
 (define next-question 0)
 
+(define (next-id!)
+  (with-mutex answer-lock
+    (set! next-question (1+ next-question))
+    next-question))
+
+(define (wait-answer id)
+  (with-mutex answer-lock
+    (let wait ()
+      (let ((a (hash-ref answers id 'none)))
+        (if (eq? a 'none)
+            (begin (wait-condition-variable answer-ready answer-lock) (wait))
+            (begin (hash-remove! answers id) a))))))
+
 (define (ask-user question)
-  (let ((id (with-mutex answer-lock
-              (set! next-question (1+ next-question))
-              next-question)))
+  (let ((id (next-id!)))
     (emit 'confirm id question)
-    (with-mutex answer-lock
-      (let wait ()
-        (let ((a (hash-ref answers id 'none)))
-          (if (eq? a 'none)
-              (begin (wait-condition-variable answer-ready answer-lock) (wait))
-              (begin (hash-remove! answers id) (eq? a #t))))))))
+    (eq? (wait-answer id) #t)))
+
+(define (call-hubert name args)
+  ;; Hubert runs the command and answers (result ID STATUS TEXT).
+  (let ((id (next-id!)))
+    (emit 'call id name args)
+    (match (wait-answer id)
+      (((and status (or 'ok 'error)) . text) (cons status text))
+      (other (cons 'error (format #f "bad result from Hubert: ~s" other))))))
+
+(define current-tools #f)
 
 (define (deliver-answer! id value)
   (with-mutex answer-lock
@@ -124,7 +145,11 @@
 
 (define (handle-ask! model fields)
   (let ((text (or (assq-ref fields 'text) ""))
-        (editor (or (assq-ref fields 'editor) '())))
+        (editor (or (assq-ref fields 'editor) '()))
+        (tools (assq-ref fields 'tools)))
+    (when (and tools (not (equal? tools current-tools)))
+      (set! current-tools tools)
+      (use-remote-tools! tools call-hubert))
     (let ((start? (with-mutex queue-lock
                     (if running?
                         (begin (set! queue (cons (cons text editor) queue)) #f)
@@ -143,5 +168,6 @@
         (match (false-if-exception (call-with-input-string line read))
           (('ask . fields) (handle-ask! model fields))
           (('answer id value) (deliver-answer! id value))
+          (('result id status text) (deliver-answer! id (cons status text)))
           (_ (emit 'error (format #f "unknown request: ~a" line))))
         (loop)))))

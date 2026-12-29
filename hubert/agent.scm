@@ -105,7 +105,8 @@ with Ctrl+Enter."
           (set! agent-pending-editor '())
           (output-append agent-buffer "\n\n")
           (set! agent-busy? #t)
-          (agent-send (list 'ask (cons 'text text) (cons 'editor editor)))))))
+          (agent-send (list 'ask (cons 'text text) (cons 'editor editor)
+                            (cons 'tools (ai-tools))))))))
 
 (define-command (agent-ctrl-enter)
   "Ctrl+Enter: send on the *agent* page, a new line below elsewhere."
@@ -141,6 +142,12 @@ was running continues from its saved chat when you ask again."
      (set! agent-busy? #f)
      (output-append agent-buffer (format "\n[stopped: ~a]\n\n> " (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
+    ((call)
+     ;; The agent calls a command: Hubert checks and runs it (ai-call), and
+     ;; may ask you first.
+     (let* ((id (cadr datum))
+            (r (ai-call (caddr datum) (cadddr datum))))
+       (agent-send (list 'result id (car r) (cdr r)))))
     ((confirm)
      (let ((yes (confirm "The agent asks" (caddr datum) "Go on")))
        (agent-send (list 'answer (cadr datum) yes))))

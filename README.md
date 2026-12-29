@@ -8,9 +8,12 @@ of its own.
 Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>);
 decisions made since are below.
 
-**Status:** build steps 1 and 2 of 8. The loop streams answers, runs
+**Status:** build steps 1 to 3 of 8. The loop streams answers, runs
 tools, retries lost connections and continues after a crash; the chat is
-a page in Hubert you write on.
+a page in Hubert you write on. In Hubert the tools are Hubert's commands
+with `#:ai`, checked by Hubert on every call: `eval-scheme` runs a short
+Guile program with `q` in Guile's sandbox, `read-file` reads a buffer
+with your unsaved text. It finds your notes and cannot find a password.
 
 ## In Hubert
 
@@ -61,7 +64,11 @@ folder mirrored under `~/chats`, or `--chat FILE`.
 - **Ctrl+Enter sends,** here and wherever text is sent.
 - **Hubert and the harness talk over pipes,** one Scheme datum per line,
   instead of a socket.
-- **Kinds and `q` are Scheme in Hubert;** the machine spec describes them.
+- **Kinds and `q` are Scheme in Hubert** (`scheme/hubert/kinds.scm`), not
+  yet the separate library `(sys kinds)` the machine spec names; it moves
+  out when page or the shell need it.
+- **The eval tool is called `eval-scheme`,** a Hubert command like the
+  others (a command named `eval` would hide Guile's `eval`).
 - **Keys come from KeePassXC** until there is `~/pass`.
 - **The Chat Completions adapter came early** (RedPill, Z.ai). It has no
   attestation check and no labels yet, so real mail stays out until
@@ -76,9 +83,9 @@ folder mirrored under `~/chats`, or `--chat FILE`.
 | `agent/http.scm` | A streaming HTTPS POST read as server-sent events, with a watchdog |
 | `agent/context.scm` | What is sent, in a fixed order; large results saved as files |
 | `agent/store.scm` | Notebooks and chats, one message per line |
-| `agent/tools.scm` | The tools; for now `read_file` |
+| `agent/tools.scm` | The tools: Hubert's commands in Hubert, `read_file` in a terminal |
 | `agent/serve.scm` | The harness as Hubert's child process: Scheme data on stdin and stdout |
-| `hubert/agent.scm` | Hubert's side: the `*agent*` page and its commands |
+| `hubert/agent.scm` | Hubert's side: the `*agent*` page, its commands, and passing the agent's calls to `ai-call` |
 
 ## Tests
 

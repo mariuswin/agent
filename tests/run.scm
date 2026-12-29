@@ -349,6 +349,47 @@
               (string-contains sent (string-append "File: " hello))))
           (close-port port))))))
 
+;;; Hubert's commands as the tools
+
+(parameterize ((retry-delays '(0 0 0)))
+  (test-group "serve with Hubert's tools"
+    (with-mock (list (call-reply "eval-scheme" '((code . "(map title (q 'note \"picker\"))")))
+                     (text-reply "Your note: Moving the picker."))
+      (lambda (url requests)
+        (let ((port (open-pipe* OPEN_BOTH "env" "OPENAI_API_KEY=test-key"
+                                (string-append "AGENT_BASE_URL=" url)
+                                "guile" "--no-auto-compile" "-L" (getcwd)
+                                "-e" "main" "-s" "bin/agent" "--serve")))
+          (write '(ask (text . "Which note is about the picker?") (editor)
+                       (tools ("eval-scheme" "Evaluate CODE." ("code"))
+                              ("read-file" "Read PATH." ("path"))))
+                 port)
+          (newline port)
+          (force-output port)
+          ;; Play Hubert: answer the call, then read to the end of the turn.
+          (let loop ((events '()))
+            (let ((e (call-with-input-string (read-line port) read)))
+              (case (car e)
+                ((call)
+                 (test-equal "the call comes back to Hubert"
+                   '("eval-scheme" (("code" . "(map title (q 'note \"picker\"))")))
+                   (cddr e))
+                 (write `(result ,(cadr e) ok "(\"Moving the picker to Guile\")") port)
+                 (newline port)
+                 (force-output port)
+                 (loop (cons e events)))
+                ((done error) (test-equal "the turn ends" '(done) e))
+                (else (loop (cons e events))))))
+          (let ((first-request (first (requests))))
+            (test-equal "Hubert's tools are offered, in order" '("eval-scheme" "read-file")
+              (map (lambda (t) (assoc-ref t "name")) (vector->list (assoc-ref first-request "tools"))))
+            (test-equal "with string parameters" #("code")
+              (assoc-ref (assoc-ref (vector-ref (assoc-ref first-request "tools") 0) "parameters")
+                         "required")))
+          (test-equal "Hubert's result goes to the model" "(\"Moving the picker to Guile\")"
+            (assoc-ref (car (outputs (second (requests)))) "output"))
+          (close-port port))))))
+
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "agent")
 (system* "rm" "-rf" tmp)
