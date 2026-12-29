@@ -4,6 +4,7 @@
 ;;;
 ;;;   agent [--chat FILE] [QUESTION ...]
 ;;;   agent --serve
+;;;   agent --import-pi [--dry-run] [HUB]   once: the first briefs from pi-one
 ;;;
 ;;; With a question: add it to the chat and run the turn. Without one:
 ;;; finish a turn that stopped, then read questions line by line. With
@@ -25,12 +26,13 @@
     (set! %load-path (cons root %load-path))))
 
 (use-modules (agent loop) (agent model) (agent store) (agent context) (agent serve)
-             (agent providers) (agent notebook) (agent costs)
+             (agent providers) (agent notebook) (agent costs) (agent import)
              (ice-9 rdelim) (ice-9 match) (ice-9 format) (ice-9 popen)
-             (ice-9 textual-ports))
+             (ice-9 textual-ports) (srfi srfi-1))
 
 (define (usage)
-  (display "usage: agent [--chat FILE] [QUESTION ...]\n" (current-error-port))
+  (display "usage: agent [--chat FILE] [QUESTION ...] | --serve | --import-pi [--dry-run] [HUB]\n"
+           (current-error-port))
   (exit 2))
 
 (define (confirm question)
@@ -91,6 +93,13 @@
     (match args
       (("--chat" f . rest) (loop rest f serve?))
       (("--serve" . rest) (loop rest file #t))
+      (("--import-pi" . rest)
+       (let ((dry? (member "--dry-run" rest))
+             (hub (find (lambda (a) (not (string-prefix? "-" a))) rest)))
+         (if hub
+             (import-pi #:hub hub #:dry-run? dry?)
+             (import-pi #:dry-run? dry?))
+         (exit 0)))
       (((? (lambda (a) (string-prefix? "-" a)))) (usage))
       (words
        (if serve?

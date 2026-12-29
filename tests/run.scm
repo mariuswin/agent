@@ -16,6 +16,7 @@
              (agent notebook)
              (agent providers)
              (agent costs)
+             (agent import)
              (tests mock))
 
 (define tmp
@@ -715,6 +716,83 @@
     (send `(notebook (editor (folder ,folder))))
     (test-equal "the notebook" `(notebook ,(chats-path "code/beta")) (next))
     (close-port port)))
+
+;;; The import from pi-one
+
+(test-group "importing pi-one's summaries"
+  (test-equal "a summary in sections"
+    '(("Goal" . "ship it.") ("State" . "tests pass.") ("Decided" . "Guile, not Chez.") ("Next" . "docs."))
+    (split-summary "Goal: ship it. State: tests pass. Key decisions: Guile, not Chez. Open next steps: docs."))
+  (test-equal "open tasks only"
+    "#+TODO: TODO | DONE\n\n* TODO One\nbody\n** sub\n* WAITING Three\n"
+    (org-open-tasks "#+TODO: TODO | DONE\n\n* TODO One\nbody\n** sub\n* DONE Two\nold\n* WAITING Three\n"))
+  (let* ((hub (string-append tmp "/hub"))
+         (db (string-append hub "/graph.sqlite"))
+         (session (write-file "sessions/s1.jsonl"
+                              (string-append
+                               "{\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
+                               "{\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\""
+                               (string-join (make-list 40 "The preview works now.") " ")
+                               "\"}]}}\n"))))
+    (git-repo! (home-path "code/delta"))
+    (mkdir-p (home-path "code/delta/src"))
+    (git-repo! (home-path "code/epsilon"))
+    (mkdir-p (home-path "diary"))
+    (write-file "hub/tasks/delta.org" "#+TITLE: Tasks of delta\n#+TODO: TODO NEXT WAITING | DONE CANCELLED\n\n* TODO Fix the preview\n:PROPERTIES:\n:ID: d1\n:END:\nGoal: it works.\n* DONE Old thing\n")
+    (write-file "hub/policy.json" "{\"private\": [\"~/Photos\"]}")
+    (let ((port (open-pipe* OPEN_WRITE "sqlite3" db)))
+      (display (string-append "
+create table node (id text, kind text, parent_id text, title text, slug text, cwd text, private integer,
+  status text, summary_l0 text, summary_l1 text, summary_l2 text, last_active text, merged_into text);
+create table edge (from_id text, to_id text, type text);
+create table item (id text, node_id text, kind text, text text, superseded_by text, created_at text);
+create table session_source (path text, tool text, node_id text, title text, first_prompt text,
+  updated_at text, messages integer);
+create table node_note (id text, node_id text, sender text, text text, created_at text, delivered_at text);
+insert into node values ('n1','coding',null,'Delta work','delta','" (home-path "code/delta/src") "',0,'active',
+  'Delta short.','Goal: move the picker. State: filtering works. Open: keep the old matcher?',
+  'It uses epsilon a lot.','2026-12-29',null);
+insert into node values ('n2','coding',null,'Epsilon','epsilon','" (home-path "code/epsilon") "',0,'active',
+  'Epsilon short.','State: a library.',null,'2026-12-28',null);
+insert into node values ('n3','general',null,'Diary','diary','" (home-path "diary") "',1,'active',
+  'Diary short.','State: private entries.',null,'2026-12-27',null);
+insert into node values ('n4','coding',null,'Gone','gone','" (home-path "nothere") "',0,'active',
+  'x','y',null,'2026-12-26',null);
+insert into node values ('n5','coding','n1','Delta tasks','delta-tasks','" (home-path "code/delta") "',0,'active',
+  'The upkeep of delta.','State: none.',null,'2026-12-20',null);
+insert into item values ('i1','n1','decision','Prompts instead of callbacks.',null,'2026-12-01');
+insert into item values ('i2','n1','decision','Superseded thing.','i1','2026-11-01');
+insert into item values ('i3','n1','fact','A fact.',null,'2026-12-01');
+insert into session_source values ('" session "','claude','n1','Launching delta','hi','2026-12-29T10:00:00Z',12);
+insert into node_note values ('m1','n2','delta','Delta changed its API.','2026-12-29',null);
+insert into node_note values ('m2','n2','delta','Delivered already.','2026-12-28','2026-12-28');
+") port)
+      (close-pipe port))
+    (let* ((said '())
+           (written (import-pi #:hub hub #:say (lambda (fmt . args) (set! said (cons (apply format #f fmt args) said)))))
+           (brief (brief-text (chats-path "code/delta"))))
+      (test-equal "a notebook per project, a folder's own for one without git"
+        (list (chats-path "code/delta") (chats-path "code/epsilon") (chats-path "diary"))
+        written)
+      (test-assert "the title" (string-prefix? "#+TITLE: delta\n" brief))
+      (test-assert "related: projects its summaries name" (string-contains brief "#+RELATED: epsilon\n"))
+      (test-assert "the summary in sections" (string-contains brief "* Goal\nMove the picker.\n* State\nFiltering works."))
+      (test-assert "decisions that hold" (string-contains brief "* Decided\n- Prompts instead of callbacks."))
+      (test-assert "not superseded ones" (not (string-contains brief "Superseded")))
+      (test-assert "other nodes in the project" (string-contains brief "- delta-tasks: The upkeep of delta."))
+      (test-assert "the last words of the newest session" (string-contains brief "* Last session (2026-12-29)\nThe preview works now."))
+      (test-assert "the sessions" (string-contains brief "- 2026-12-29 claude: Launching delta (12 messages) [[file:"))
+      (test-assert "one page" (<= (length (string-split brief #\newline)) 61))
+      (test-equal "open tasks copied" '("TODO Fix the preview") (open-tasks (chats-path "code/delta")))
+      (test-equal "undelivered notes in the inbox" '(("Delta changed its API." ""))
+        (inbox-new (chats-path "code/epsilon")))
+      (test-assert "a private node's brief says so" (notebook-private? (chats-path "diary")))
+      (test-assert "the gone folder is skipped" (any (lambda (l) (string-contains l "skip gone")) said))
+      (test-assert "the private! line to add"
+        (any (lambda (l) (and (string-contains l "(private! \"~/diary\" \"~/Photos\")"))) said))
+      (write-text! (brief-file (chats-path "code/delta")) "#+TITLE: mine\n")
+      (import-pi #:hub hub #:say (const #t))
+      (test-equal "a second run changes nothing" "#+TITLE: mine\n" (brief-text (chats-path "code/delta"))))))
 
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "agent")

@@ -314,7 +314,8 @@ DONE (with the time read) in inbox.org."
                   entries)
              "\n"))))))
 
-(define* (leave-note! to text #:key (from (current-notebook)))
+(define* (leave-note! to text #:key (from (current-notebook))
+                      (sender (if from (notebook-name from) "you")))
   "Leave TEXT as a note in notebook TO's inbox. Returns TO."
   (when (and from (notebook-private? from) (not (notebook-private? to)))
     (tool-error "This chat is private; its notes stay out of ~a, which is not." (notebook-name to)))
@@ -327,7 +328,7 @@ DONE (with the time read) in inbox.org."
                  (append
                   (list (string-append "* TODO " title)
                         ":PROPERTIES:"
-                        (string-append ":FROM:     " (if from (notebook-name from) "you"))
+                        (string-append ":FROM:     " sender)
                         (string-append ":CREATED:  " (org-time))
                         ":END:")
                   body)

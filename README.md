@@ -137,6 +137,29 @@ a project gets a notebook of its own when you write its `brief.org`.
   model; `agent-model` cannot change that, and the agent cannot remove
   the `#+PRIVATE:` line. Other chats see a private project by name only.
 
+## The switch from pi-one
+
+Once, to start every project's notebook from what pi-one knew:
+
+```sh
+nix run ~/Sync/Code/schemer -- --import-pi --dry-run   # what it would write
+nix run ~/Sync/Code/schemer -- --import-pi
+```
+
+For each of pi-one's nodes with a folder (`~/.pi/hub/graph.sqlite`) the
+notebook of that folder gets a `brief.org` from the node's summary (in
+Goal, State, Decided, Next, Open), its decisions and preferences that
+still hold, the last words of its newest session and its five recent
+sessions (as links); `#+RELATED:` from the graph's edges, parents and the
+projects its summaries name; `#+PRIVATE: t` for a private node. Its open
+tasks from `~/.pi/hub/tasks/SLUG.org` go into `tasks.org` as they are,
+and notes never delivered into `inbox.org`. Files that exist are left
+alone, so a second run changes nothing. Nodes in one project share its
+notebook; a folder that is not a project gets one of its own. The home
+node (private in pi-one) is left out. At the end it prints the
+`(private! ...)` line for pi-one's private nodes and folders, and
+commits `~/chats`. Nothing of pi-one is used after that.
+
 ## Decisions
 
 - **No window beside yours.** The chat is a page of its own. The agent
@@ -186,6 +209,7 @@ a project gets a notebook of its own when you write its `brief.org`.
 | `agent/notebook.scm` | Briefs, tasks, the inbox, the notebook's tools, the git history |
 | `agent/providers.scm` | Models by name, keys, prices |
 | `agent/costs.scm` | The cost of each request, the monthly limit |
+| `agent/import.scm` | The one-time import from pi-one |
 | `agent/tools.scm` | The tools: Hubert's commands in Hubert, `read_file` in a terminal |
 | `agent/serve.scm` | The harness as Hubert's child process: Scheme data on stdin and stdout |
 | `hubert/agent.scm` | Hubert's side: the `*agent*` page, its commands, and passing the agent's calls to `ai-call` |
