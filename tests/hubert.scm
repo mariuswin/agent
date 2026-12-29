@@ -89,6 +89,24 @@
       (sort (map title (q 'brief (lambda (r) (record-ref r 'private)))) string<?))
     (test-equal "a brief that says #+PRIVATE: t too" '() (q 'brief "Another secret"))))
 
+(write-file (string-append home "/chats/code/alpha/jobs/20261229-1-fix/job.org")
+            "#+TITLE: Fix the preview\n#+STATE: done\n#+FOLDER: /x\n* Task\nFix it.\n")
+
+(test-group "jobs"
+  (test-equal "are a kind" '(("Fix the preview" . "done"))
+    (map (lambda (r) (cons (title r) (record-ref r 'state))) (q 'job)))
+  (agent-start-job "Fix the preview" "the tests pass")
+  (test-equal "start one" '(job (task . "Fix the preview") (done-when . "the tests pass"))
+    (list-head (car sent) 3))
+  (let ((proposed '()))
+    (set! propose (lambda (path old new)
+                    (set! proposed (cons path proposed))
+                    (if (string=? old "missing") "OLD does not occur" 1)))
+    (agent-event '(proposals "/j" (("/p/a" "x" "y") ("/p/b" "missing" "z")) ("delete c by hand")))
+    (test-equal "accepting proposes each change" '("/p/b" "/p/a") proposed)
+    (test-equal "and says which did not fit" '(job-accepted "/j" ("/p/b: OLD does not occur"))
+      (car sent))))
+
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "hubert")
 (system* "rm" "-rf" tmp)

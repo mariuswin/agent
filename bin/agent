@@ -5,6 +5,7 @@
 ;;;   agent [--chat FILE] [QUESTION ...]
 ;;;   agent --serve
 ;;;   agent --import-pi [--dry-run] [HUB]   once: the first briefs from pi-one
+;;;   agent --job DIR                       run a background job (see agent/jobs.scm)
 ;;;
 ;;; With a question: add it to the chat and run the turn. Without one:
 ;;; finish a turn that stopped, then read questions line by line. With
@@ -26,7 +27,7 @@
     (set! %load-path (cons root %load-path))))
 
 (use-modules (agent loop) (agent model) (agent store) (agent context) (agent serve)
-             (agent providers) (agent notebook) (agent costs) (agent import)
+             (agent providers) (agent notebook) (agent costs) (agent import) (agent jobs)
              (ice-9 rdelim) (ice-9 match) (ice-9 format) (ice-9 popen)
              (ice-9 textual-ports) (srfi srfi-1))
 
@@ -89,8 +90,12 @@
                                   (if (> (string-length l) 60) (substring l 0 60) l)))))
 
 (define (main args)
+  (agent-script (canonicalize-path (car args)))
   (let loop ((args (cdr args)) (file #f) (serve? #f))
     (match args
+      (("--job" dir)
+       (run-job! (canonicalize-path dir))
+       (exit 0))
       (("--chat" f . rest) (loop rest f serve?))
       (("--serve" . rest) (loop rest file #t))
       (("--import-pi" . rest)

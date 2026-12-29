@@ -1,0 +1,502 @@
+;;; (agent jobs): background jobs, each on its own copy of a project.
+;;;
+;;; A job is a folder in its notebook, NOTEBOOK/jobs/ID/:
+;;;
+;;;   job.org      the task, what done means, the budget, and its state
+;;;                (#+STATE: running, done, stopped, failed or accepted)
+;;;   chat.scm     its conversation
+;;;   report.org   its report and what it changed, when it ends
+;;;   diff.patch   the change, against the state you started it from
+;;;   log          what its process wrote
+;;;
+;;; It works on a git worktree made from your current state, uncommitted
+;;; and untracked files included, in ~/.cache/schemer/work/ID (a plain
+;;; copy for a small folder without git). Its tools only reach that copy:
+;;; read-file, edit-file, and shell in a sandbox (bubblewrap) holding the
+;;; copy and the Nix store, without network, your home or ~/pass. It never
+;;; asks: at a limit (its budget, 100 tool calls in a row) it stops and
+;;; reports. Deleting its folder, or a file named stop in it, stops it.
+;;; At most three run at once, and a job cannot start another.
+;;;
+;;; Accepting a job turns its diff into proposals in your buffers (see
+;;; job-proposals); you accept or reject each, as with the agent's edits.
+
+(define-module (agent jobs)
+  #:use-module (agent store)
+  #:use-module (agent notebook)
+  #:use-module (agent tools)
+  #:use-module (agent loop)
+  #:use-module (agent model)
+  #:use-module (agent providers)
+  #:use-module (agent costs)
+  #:use-module (agent context)
+  #:use-module (ice-9 match)
+  #:use-module (ice-9 popen)
+  #:use-module (ice-9 regex)
+  #:use-module (ice-9 rdelim)
+  #:use-module (ice-9 ftw)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (srfi srfi-1)
+  #:use-module (srfi srfi-11)
+  #:export (agent-script max-jobs job-budget job-max-tokens job-max-calls
+            in-job?
+            start-job! run-job! job-running? running-jobs all-jobs
+            job-state job-title job-folder job-dir-of newest-done-job
+            parse-diff job-proposals accept-job!
+            set-job-started-hook!
+            sandbox-command job-ref*))
+
+;; How to start the job's process: this program, run by this Guile.
+(define agent-script (make-parameter #f))
+
+(define max-jobs (make-parameter 3))
+(define job-budget (make-parameter 2.0))            ; dollars
+(define job-max-tokens (make-parameter 3000000))    ; input tokens, when the price is unknown
+(define job-max-calls (make-parameter 100))
+
+;; True in a job's own process: a job starts no job.
+(define in-job? (make-parameter #f))
+
+;;; job.org
+
+(define (job-file dir) (string-append dir "/job.org"))
+(define (job-ref dir key) (org-keyword (read-text (job-file dir)) key))
+(define (job-state dir) (or (job-ref dir "STATE") "unknown"))
+(define (job-title dir) (or (job-ref dir "TITLE") (basename dir)))
+(define (job-folder dir) (job-ref dir "FOLDER"))
+
+(define (set-job-keyword! dir key value)
+  (let* ((text (read-text (job-file dir)))
+         (rx (make-regexp (string-append "^#\\+" key ":.*$") regexp/newline))
+         (line (string-append "#+" key ": " value)))
+    (write-text! (job-file dir)
+                 (if (regexp-exec rx text)
+                     (regexp-substitute #f (regexp-exec rx text) 'pre line 'post)
+                     ;; After the keyword lines at the top.
+                     (let ((i (string-contains text "\n*")))
+                       (if i
+                           (string-append (substring text 0 i) "\n" line (substring text i))
+                           (string-append text line "\n")))))))
+
+(define (pid-alive? pid)
+  (and pid (false-if-exception (begin (kill pid 0) #t))))
+
+(define (job-running? dir)
+  (and (file-exists? (job-file dir))
+       (string=? (job-state dir) "running")
+       (let ((pid (let ((p (job-ref dir "PID"))) (and p (string->number p)))))
+         ;; Not started yet, or its process is there.
+         (or (not pid) (pid-alive? pid)))))
+
+(define (all-jobs)
+  "Every job folder under ~/chats, oldest first."
+  (sort
+   (append-map (lambda (nb)
+                 (let ((jobs (string-append nb "/jobs")))
+                   (map (lambda (name) (string-append jobs "/" name))
+                        (or (scandir jobs (lambda (n) (and (not (member n '("." "..")))
+                                                           (file-exists? (string-append jobs "/" n "/job.org")))))
+                            '()))))
+               (notebooks))
+   (lambda (a b) (string<? (basename a) (basename b)))))
+
+(define (running-jobs) (filter job-running? (all-jobs)))
+
+(define (job-dir-of path)
+  "The job folder PATH is in (a folder or file under NOTEBOOK/jobs/ID), or #f."
+  (let ((m (string-match "^(.*/jobs/[^/]+)(/.*)?$" path)))
+    (and m (under? path (chats-folder))
+         (file-exists? (job-file (match:substring m 1)))
+         (match:substring m 1))))
+
+(define (newest-done-job notebook)
+  (let ((done (filter (lambda (d) (and (under? d notebook) (string=? (job-state d) "done")))
+                      (all-jobs))))
+    (and (pair? done) (last done))))
+
+;;; Starting
+
+(define (slug text)
+  (let* ((s (string-downcase (car (string-split (string-trim-both text) #\newline))))
+         (s (string-map (lambda (c) (if (or (char-alphabetic? c) (char-numeric? c)) c #\-)) s))
+         (s (regexp-substitute/global #f "-+" s 'pre "-" 'post))
+         (s (string-trim-both s #\-)))
+    (if (> (string-length s) 30) (string-trim-right (substring s 0 30) #\-) s)))
+
+(define (run program . args)
+  ;; PROGRAM's output, or raises an error with it.
+  (let* ((port (apply open-pipe* OPEN_READ "sh" "-c" "exec \"$@\" 2>&1" "sh" program args))
+         (out (get-string-all port))
+         (status (close-pipe port)))
+    (unless (zero? (status:exit-val status))
+      (tool-error "~a ~a failed: ~a" program (string-join args " ") (string-trim-both out)))
+    out))
+
+(define (git dir . args) (apply run "git" "-C" dir args))
+
+(define (git-top dir)
+  (let loop ((d dir))
+    (cond ((file-exists? (string-append d "/.git")) d)
+          ((string=? d "/") #f)
+          (else (loop (dirname d))))))
+
+(define (work-folder id)
+  (string-append (or (getenv "XDG_CACHE_HOME") (string-append (home-folder) "/.cache"))
+                 "/schemer/work/" id))
+
+(define (count-files dir limit)
+  (let ((n 0))
+    (let walk ((d dir))
+      (for-each (lambda (name)
+                  (unless (or (member name '("." "..")) (> n limit))
+                    (let* ((p (string-append d "/" name)) (st (false-if-exception (lstat p))))
+                      (cond ((not st))
+                            ((eq? (stat:type st) 'directory) (walk p))
+                            (else (set! n (1+ n)))))))
+                (or (scandir d) '())))
+    n))
+
+(define (make-copy! folder work)
+  "A copy of FOLDER in WORK, as you have it now, and the commit it starts
+from (its baseline)."
+  (mkdir-p (dirname work))
+  (let ((top (git-top folder)))
+    (if top
+        (let* ((stash (string-trim-both (git top "stash" "create")))
+               (base (if (string-null? stash) (string-trim-both (git top "rev-parse" "HEAD")) stash)))
+          (git top "worktree" "add" "--detach" work base)
+          ;; Untracked files come along too.
+          (for-each (lambda (f)
+                      (unless (string-null? f)
+                        (mkdir-p (dirname (string-append work "/" f)))
+                        (copy-file (string-append top "/" f) (string-append work "/" f))))
+                    (string-split (git top "ls-files" "--others" "--exclude-standard" "-z") #\nul)))
+        (begin
+          (when (> (count-files folder 2000) 2000)
+            (tool-error "~a has no git and over 2000 files; a job needs a copy of it." folder))
+          (run "cp" "-a" folder work)
+          (git work "init" "-q")))
+    (git work "add" "-A")
+    (git work "-c" "user.name=Schemer" "-c" "user.email=schemer@localhost"
+         "commit" "-q" "--no-verify" "--allow-empty" "-m" "The state the job started from")
+    (string-trim-both (git work "rev-parse" "HEAD"))))
+
+(define* (start-job! notebook task #:key (done-when "") (budget (job-budget)))
+  "Start a job on TASK for NOTEBOOK's project; returns its folder."
+  (when (in-job?) (tool-error "A job cannot start another job."))
+  (when (>= (length (running-jobs)) (max-jobs))
+    (tool-error "~a jobs are running, the most at once; wait for one to finish." (max-jobs)))
+  (let* ((folder (notebook-project notebook))
+         (id (string-append (strftime "%Y%m%d-%H%M%S" (localtime (current-time))) "-" (slug task)))
+         (dir (string-append notebook "/jobs/" id))
+         (work (work-folder id))
+         (base (make-copy! folder work)))
+    (write-text! (job-file dir)
+                 (string-append
+                  "#+TITLE: " (car (string-split (string-trim-both task) #\newline)) "\n"
+                  "#+STATE: running\n"
+                  "#+FOLDER: " folder "\n"
+                  "#+WORK: " work "\n"
+                  "#+BASE: " base "\n"
+                  (format #f "#+BUDGET: ~,2f\n" budget)
+                  "#+STARTED: " (org-time) "\n"
+                  "* Task\n" (string-trim-both task) "\n"
+                  "* Done when\n" (if (string-null? (string-trim-both done-when)) "The task is done." done-when) "\n"))
+    (spawn-job! dir)
+    (job-started-hook dir)
+    dir))
+
+;; Called with a job's folder when it started (the harness watches it).
+(define job-started-hook (lambda (dir) #t))
+(define (set-job-started-hook! proc) (set! job-started-hook proc))
+
+(define (spawn-job! dir)
+  ;; Its own process, so it goes on when the harness restarts.
+  (let* ((port (open-pipe* OPEN_READ "sh" "-c"
+                           "\"$0\" --no-auto-compile -e main -s \"$1\" --job \"$2\" </dev/null >\"$2/log\" 2>&1 & echo $!"
+                           (readlink "/proc/self/exe")
+                           (or (agent-script) (error "agent-script is not set"))
+                           dir))
+         (pid (string-trim-both (get-string-all port))))
+    (close-pipe port)
+    (set-job-keyword! dir "PID" pid)))
+
+;;; The job's tools: the copy only
+
+(define current-work (make-parameter #f))
+
+(define (work-path path)
+  (let* ((work (current-work))
+         (p (cond ((absolute-file-name? path) path)
+                  (else (string-append work "/" path))))
+         (real (or (false-if-exception (canonicalize-path p))
+                   (let ((d (false-if-exception (canonicalize-path (dirname p)))))
+                     (and d (string-append d "/" (basename p))))
+                   p)))
+    (unless (under? real (canonicalize-path work))
+      (tool-error "~a is outside the copy you work on (~a)." path work))
+    real))
+
+(define (sandbox-command work command)
+  "The command line that runs COMMAND (sh) in a sandbox holding WORK."
+  (list "bwrap" "--unshare-all" "--die-with-parent" "--new-session"
+        "--ro-bind" "/nix" "/nix" "--ro-bind" "/etc" "/etc"
+        "--ro-bind-try" "/run/current-system" "/run/current-system"
+        "--ro-bind-try" "/bin" "/bin" "--ro-bind-try" "/usr" "/usr"
+        "--proc" "/proc" "--dev" "/dev" "--tmpfs" "/tmp"
+        "--bind" work work "--chdir" work
+        "--setenv" "HOME" "/tmp" "--setenv" "TMPDIR" "/tmp"
+        "timeout" "600" "sh" "-c" command))
+
+(define (job-tool-args args name)
+  (let ((v (assoc-ref args name)))
+    (if (or (not v) (eq? v 'null)) #f v)))
+
+(define (define-job-tools!)
+  (define-tool "read-file"
+    "Read a text file of the copy you work on. PATH is relative to it (or absolute inside it). OFFSET (first line, from 1) and LIMIT read part of a long file."
+    '((type . "object")
+      (properties . ((path . ((type . "string"))) (offset . ((type . "integer"))) (limit . ((type . "integer")))))
+      (required . #("path")))
+    (lambda (args)
+      (let* ((p (work-path (or (job-tool-args args "path") (tool-error "path is missing"))))
+             (_ (unless (file-exists? p) (tool-error "~a does not exist." p)))
+             (lines (string-split (read-text p) #\newline))
+             (total (length lines))
+             (from (min total (1- (max 1 (or (job-tool-args args "offset") 1)))))
+             (n (min (- total from) (or (job-tool-args args "limit") (- total from)))))
+        (string-append (string-join (list-head (list-tail lines from) n) "\n")
+                       (if (< n total) (format #f "\n[lines ~a-~a of ~a]" (1+ from) (+ from n) total) "")))))
+  (define-tool "edit-file"
+    "Change a file of the copy: OLD must occur exactly once and is replaced with NEW. An empty OLD writes a new file."
+    '((type . "object")
+      (properties . ((path . ((type . "string"))) (old . ((type . "string"))) (new . ((type . "string")))))
+      (required . #("path" "old" "new")))
+    (lambda (args)
+      (let* ((p (work-path (or (job-tool-args args "path") (tool-error "path is missing"))))
+             (old (or (job-tool-args args "old") ""))
+             (new (or (job-tool-args args "new") ""))
+             (text (read-text p)))
+        (write-text!
+         p
+         (cond ((string-null? old)
+                (unless (string-null? text) (tool-error "~a is not empty; give the text to replace." p))
+                new)
+               (else
+                (let ((i (string-contains text old)))
+                  (cond ((not i) (tool-error "old is not in ~a." p))
+                        ((string-contains text old (1+ i)) (tool-error "old occurs more than once in ~a." p))
+                        (else (string-append (substring text 0 i) new
+                                             (substring text (+ i (string-length old))))))))))
+        (format #f "Changed ~a." p))))
+  (define-tool "shell"
+    "Run COMMAND with sh in a sandbox that holds only the copy (the current folder) and the Nix store: no network, no home folder. nix develop -c works for a project with a flake. At most 10 minutes."
+    '((type . "object")
+      (properties . ((command . ((type . "string")))))
+      (required . #("command")))
+    (lambda (args)
+      (let* ((command (or (job-tool-args args "command") (tool-error "command is missing")))
+             (port (apply open-pipe* OPEN_READ "sh" "-c" "exec \"$@\" 2>&1" "sh"
+                          (sandbox-command (current-work) command)))
+             (out (get-string-all port))
+             (status (close-pipe port))
+             (code (status:exit-val status)))
+        (string-append out (if (zero? code) "" (format #f "\n[exit status ~a]" code)))))))
+
+;;; Running, in the job's own process
+
+(define job-instructions
+  "You are a background job. You work alone on a copy of the user's project (a git worktree of their current state); nobody answers questions while you work, and nothing you do there touches their files. Do the task with read-file, edit-file and shell, and check your work (run the tests). When it is done, or you cannot go on, answer with a short report: what you changed, how you checked it, what is left. The user gets the report and the diff and decides what to take.")
+
+(define (spent messages)
+  ;; (dollars . input-tokens) of MESSAGES.
+  (cons (messages-cost messages)
+        (fold (lambda (m n) (+ n (or (and (eq? (car m) 'assistant) (assq-ref (cdr m) 'usage)
+                                          (assq-ref (assq-ref (cdr m) 'usage) 'input))
+                                     0)))
+              0 messages)))
+
+(define (run-job! dir)
+  "Do the job in DIR (in its own process); write its report and diff."
+  (let* ((notebook (dirname (dirname dir)))
+         (work (job-ref dir "WORK"))
+         (base (job-ref dir "BASE"))
+         (budget (or (let ((b (job-ref dir "BUDGET"))) (and b (string->number b))) (job-budget)))
+         (text (read-text (job-file dir)))
+         (task (let ((i (string-contains text "* Task\n"))) (if i (substring text (+ i 7)) text)))
+         (stop? (lambda () (or (not (file-exists? (job-file dir)))
+                               (file-exists? (string-append dir "/stop")))))
+         (state "done")
+         (report ""))
+    (parameterize ((in-job? #t)
+                   (current-work work)
+                   (max-tool-calls (job-max-calls)))
+      (define-job-tools!)
+      (parameterize ((current-tools '("read-file" "edit-file" "shell")))
+        (catch #t
+          (lambda ()
+            (let* ((model (model-for-name (notebook-model-name notebook)))
+                   (chat (open-chat model #:file (string-append dir "/chat.scm"))))
+              (when (null? (chat-messages chat))
+                (append-message! (chat-file chat)
+                                 `(brief (text . ,(string-append job-instructions "\n\n"
+                                                                 (brief-snapshot notebook)))))
+                (set! chat (open-chat model #:file (chat-file chat)))
+                (add-user-message! chat (string-append task "\nThe copy you work on: " work)
+                                   #:context (message-context #:folder work)))
+              (let* ((over? (lambda ()
+                              (let ((s (spent (chat-messages chat))))
+                                (if (messages-cost-known? (chat-messages chat))
+                                    (> (car s) budget)
+                                    (> (cdr s) (job-max-tokens))))))
+                     (r (run-turn chat #:stopped? (lambda () (or (stop?) (over?)))
+                                  #:confirm (const #f))))
+                (set! report (or (and (string? r) r)
+                                 (let ((m (find (lambda (m) (and (eq? (car m) 'assistant)
+                                                                 (let ((t (assq-ref (cdr m) 'text)))
+                                                                   (and t (not (string-null? t))))))
+                                                (reverse (chat-messages chat)))))
+                                   (if m (assq-ref (cdr m) 'text) ""))))
+                (set! state (cond ((stop?) "stopped")
+                                  ((over?) "stopped")
+                                  ((eq? r 'stopped) "stopped")
+                                  ((not (string? r)) "stopped")
+                                  (else "done")))
+                (when (over?)
+                  (set! report (string-append report "\n\n[Stopped: the job reached its budget.]"))))))
+          (lambda (key . args)
+            (set! state "failed")
+            (set! report (format #f "The job failed: ~a"
+                                 (if (and (pair? args) (model-error? (car args)))
+                                     (model-error-message (car args))
+                                     (cons key args))))))))
+    (finish-job! dir work base state report)))
+
+(define (finish-job! dir work base state report)
+  (let ((diff (or (false-if-exception
+                   (begin (git work "add" "-A")
+                          (git work "diff" "--cached" "--no-renames" "--no-color" base)))
+                  ""))
+        (stat (or (false-if-exception (git work "diff" "--cached" "--stat" "--no-color" base)) "")))
+    (when (file-exists? (job-file dir))
+      (write-text! (string-append dir "/diff.patch") diff)
+      (write-text! (string-append dir "/report.org")
+                   (string-append "#+TITLE: Report: " (job-title dir) "\n"
+                                  "* Report\n" (string-trim-both report) "\n"
+                                  "* Changes\n"
+                                  (if (string-null? diff) "None.\n"
+                                      (string-append "[[file:diff.patch]]\n" stat))))
+      (set-job-keyword! dir "STATE" state)
+      (set-job-keyword! dir "ENDED" (org-time)))
+    ;; The copy goes; the diff stays.
+    (let ((top (false-if-exception (git-top (job-ref* dir "FOLDER")))))
+      (if (and top (file-exists? (string-append work "/.git")) (not (file-is-directory? (string-append work "/.git"))))
+          (false-if-exception (git top "worktree" "remove" "--force" work))
+          (false-if-exception (run "rm" "-rf" work))))
+    (commit-chats! (string-append "job " (basename dir) ": " state))))
+
+(define (job-ref* dir key)
+  (or (false-if-exception (job-ref dir key)) "/"))
+
+;;; Accepting: the diff as proposals
+
+(define hunk-rx (make-regexp "^@@ -[0-9]+(,[0-9]+)? \\+[0-9]+(,[0-9]+)? @@"))
+
+(define (parse-diff text)
+  "The changes in unified diff TEXT: a list of (path old new) for each
+hunk (OLD empty for a new file), and (path deleted) or (path binary)
+for what cannot be a proposal."
+  (let ((acc '())
+        (path #f)
+        (skip? #f)                      ; a deleted or binary file
+        (hunk #f))                      ; #(old-lines new-lines last-side nl-old nl-new)
+    (define (close!)
+      (when hunk
+        (let ((join (lambda (lines nl?)
+                      (let ((t (string-join (reverse lines) "\n")))
+                        (if (and nl? (pair? lines)) (string-append t "\n") t)))))
+          (set! acc (cons (list path (join (vector-ref hunk 0) (vector-ref hunk 3))
+                                (join (vector-ref hunk 1) (vector-ref hunk 4)))
+                          acc)))
+        (set! hunk #f)))
+    (define (add! side line)
+      (when (memq side '(old both)) (vector-set! hunk 0 (cons line (vector-ref hunk 0))))
+      (when (memq side '(new both)) (vector-set! hunk 1 (cons line (vector-ref hunk 1))))
+      (vector-set! hunk 2 side))
+    (for-each
+     (lambda (l)
+       (cond
+        ((string-prefix? "diff --git " l)
+         (close!)
+         (let ((m (string-match "^diff --git a/(.*) b/(.*)$" l)))
+           (set! path (and m (match:substring m 2)))
+           (set! skip? #f)))
+        ((string-prefix? "deleted file mode" l)
+         (set! skip? #t) (set! acc (cons (list path 'deleted) acc)))
+        ((string-prefix? "Binary files" l)
+         (set! skip? #t) (set! acc (cons (list path 'binary) acc)))
+        (skip? #f)
+        ((regexp-exec hunk-rx l)
+         (close!)
+         (set! hunk (vector '() '() 'both #t #t)))
+        ((not hunk) #f)
+        ((string-prefix? "\\" l)
+         ;; "\ No newline at end of file", for the line before it.
+         (let ((side (vector-ref hunk 2)))
+           (when (memq side '(old both)) (vector-set! hunk 3 #f))
+           (when (memq side '(new both)) (vector-set! hunk 4 #f))))
+        ((string-prefix? " " l) (add! 'both (substring l 1)))
+        ((string-prefix? "-" l) (add! 'old (substring l 1)))
+        ((string-prefix? "+" l) (add! 'new (substring l 1)))
+        ((string-null? l) #f)
+        (else (close!))))
+     (string-split text #\newline))
+    (close!)
+    (reverse acc)))
+
+(define (job-proposals dir)
+  "What accepting job DIR proposes: ((path old new) ...) with absolute
+paths, and the changes that cannot be proposals, as text."
+  (let* ((folder (job-folder dir))
+         (changes (parse-diff (read-text (string-append dir "/diff.patch")))))
+    (values
+     (filter-map (match-lambda
+                   ((path (? string? old) new) (list (string-append folder "/" path) old new))
+                   (_ #f))
+                 changes)
+     (filter-map (match-lambda
+                   ((path 'deleted) (format #f "delete ~a by hand" path))
+                   ((path 'binary) (format #f "~a is binary; take it from the diff by hand" path))
+                   (_ #f))
+                 changes))))
+
+(define (accept-job! dir failures)
+  "Note that job DIR was taken: its state, and one line in the brief."
+  (let* ((notebook (dirname (dirname dir)))
+         (line (format #f "- Job ~a: ~a (taken~a)" (strftime "%Y-%m-%d" (localtime (current-time)))
+                       (job-title dir)
+                       (if (null? failures) "" (format #f "; ~a changes did not fit" (length failures)))))
+         (brief (brief-text notebook)))
+    (set-job-keyword! dir "STATE" "accepted")
+    (unless (string-null? (string-trim-both brief))
+      (let* ((i (string-contains brief "\n* State\n"))
+             (j (and i (string-contains brief "\n*" (+ i 9))))
+             (new (cond (j (string-append (substring brief 0 j) "\n" line (substring brief j)))
+                        (else (string-append (string-trim-right brief) "\n" line "\n")))))
+        (when (<= (length (string-split (string-trim-right new) #\newline)) (brief-max-lines))
+          (write-text! (brief-file notebook) new))))
+    (commit-chats! (string-append "job " (basename dir) ": accepted"))))
+
+;;; The tool that starts a job (in chats, not in jobs)
+
+(define-tool "start-job"
+  "Start a background job: it works alone on TASK on a copy of this project (your chat goes on), then reports back with a diff the user accepts or not. DONE_WHEN says how to know it is finished, e.g. \"all picker tests pass\". At most three run at once."
+  '((type . "object")
+    (properties . ((task . ((type . "string"))) (done_when . ((type . "string")))))
+    (required . #("task" "done_when")))
+  (lambda (args)
+    (let ((dir (start-job! (or (current-notebook) (tool-error "no notebook"))
+                           (or (job-tool-args args "task") (tool-error "task is missing"))
+                           #:done-when (or (job-tool-args args "done_when") ""))))
+      (format #f "Started the job ~a; it reports when it is done." (basename dir))))
+  #:keep? #t)

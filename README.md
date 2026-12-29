@@ -9,7 +9,8 @@ harness is a small Guile program of its own.
 Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>);
 decisions made since are below.
 
-**Status:** build steps 1 to 5 of 8, with parts of 7 and 8 (below). The
+**Status:** build steps 1 to 5 of 8, and 7 (background jobs, moved up),
+with private folders from step 8. The
 loop streams answers, runs tools, retries lost connections and continues
 after a crash; the chat is a page in Hubert you write on. Each folder has
 a notebook with a brief, tasks and an inbox, and its own model. In Hubert the tools are Hubert's commands
@@ -42,7 +43,8 @@ which goes with the next question. `agent-show` turns to the page,
 again). The status segment `agent` shows the folder's model, the size and
 cost of its chat, the month against the limit, running jobs, and `agent…`
 while it works. `agent-model` sets the folder's model, `agent-notebook`
-shows the folder's notebook in the file browser, and `(q 'brief "word")`
+shows the folder's notebook in the file browser, `agent-start-job` and
+`agent-accept-job` start and take background jobs, and `(q 'brief "word")`
 searches the briefs of all folders. Escape on the page (or `agent-stop` anywhere) stops
 a running turn.
 
@@ -137,6 +139,37 @@ a project gets a notebook of its own when you write its `brief.org`.
   model; `agent-model` cannot change that, and the agent cannot remove
   the `#+PRIVATE:` line. Other chats see a private project by name only.
 
+## Background jobs
+
+A job works alone on one task while you go on: ask the agent (it has
+`start-job`) or run `agent-start-job` with the task and what done means.
+
+- **It starts from the brief and the task,** not from your chat, on the
+  folder's model (the trusted one in a private folder).
+- **It gets its own copy:** a git worktree made from your current state,
+  uncommitted and untracked files included, in
+  `~/.cache/schemer/work/ID` (a plain copy for a folder without git and
+  under 2,000 files). Its tools are `read-file`, `edit-file` and `shell`,
+  all inside the copy; `shell` runs in bubblewrap with the copy and the
+  Nix store only: no network, no home folder, no `~/pass`, ten minutes
+  at most.
+- **It never asks.** At its budget ($2, or 3 million input tokens where
+  the price is unknown) or after 100 tool calls in a row it stops and
+  reports.
+- **It is a folder,** `NOTEBOOK/jobs/ID/`: `job.org` (task, state),
+  `chat.scm`, `report.org`, `diff.patch`, `log`. Delete the folder (or put
+  a file `stop` in it) to stop the job. `(q 'job (field 'state "done"))`
+  lists jobs. It runs as its own process, so it goes on when the harness
+  restarts; the status line counts running jobs and a message says when
+  one ends.
+- **Taking it:** `agent-accept-job` in its folder (or anywhere in the
+  project, for the newest) turns the diff into proposals in your buffers,
+  which you accept or reject one by one. A change whose text you changed
+  meanwhile does not fit and is named; deleted and binary files are left
+  to you. Edit `diff.patch` first to take less. One line goes into the
+  brief.
+- **Limits:** three jobs at once; a job cannot start another.
+
 ## The switch from pi-one
 
 Once, to start every project's notebook from what pi-one knew:
@@ -193,6 +226,13 @@ commits `~/chats`. Nothing of pi-one is used after that.
   notebooks.
 - **Settings are Hubert options** passed to the harness when it starts;
   in a terminal they are environment variables.
+- **Jobs came before step 6:** their shell runs in bubblewrap (not a Guix
+  container yet), and only on the job's copy.
+- **A job's diff becomes proposals** instead of `git apply`, so you take
+  it change by change with the keys you know, and Hubert never has to
+  reload a file behind your back. Jobs never wait for an answer; they
+  stop and report.
+- **No helpers yet** (the read-only jobs the agent starts itself).
 - **The Chat Completions adapter came early** (RedPill, Z.ai). It has no
   attestation check and no labels yet, so real mail stays out until
   step 8.
@@ -210,6 +250,7 @@ commits `~/chats`. Nothing of pi-one is used after that.
 | `agent/providers.scm` | Models by name, keys, prices |
 | `agent/costs.scm` | The cost of each request, the monthly limit |
 | `agent/import.scm` | The one-time import from pi-one |
+| `agent/jobs.scm` | Background jobs: the copy, the sandbox, the report, the diff as proposals |
 | `agent/tools.scm` | The tools: Hubert's commands in Hubert, `read_file` in a terminal |
 | `agent/serve.scm` | The harness as Hubert's child process: Scheme data on stdin and stdout |
 | `hubert/agent.scm` | Hubert's side: the `*agent*` page, its commands, and passing the agent's calls to `ai-call` |

@@ -185,6 +185,18 @@ on the #+MODEL: line of its brief)."
 old chats and jobs."
   (agent-send (list 'notebook (cons 'editor (editor-context)))))
 
+(define-command (agent-start-job task done-when)
+  "Start a background job on TASK in this folder's project: it works alone
+on a copy and reports back with a diff. DONE-WHEN says when it is done."
+  (agent-send (list 'job (cons 'task task) (cons 'done-when done-when)
+                    (cons 'editor (editor-context)))))
+
+(define-command (agent-accept-job)
+  "Take a finished job: its changes become proposals in your buffers, to
+accept or reject one by one. The job is the one whose folder you are in,
+else this folder's newest. Edit its diff.patch first to take less."
+  (agent-send (list 'accept-job (cons 'editor (editor-context)))))
+
 (define-command (agent-restart)
   "End the harness; it starts again with the next question. A turn that
 was running continues from its saved chat when you ask again."
@@ -219,6 +231,22 @@ was running continues from its saved chat when you ask again."
     ((status) (set! agent-status (cdr datum)))
     ((note) (message "Agent: ~a" (cadr datum)))
     ((notebook) (open-folder (cadr datum)))
+    ((job-done)
+     (message "Agent: job ~a: ~a (report.org in ~a)" (cadddr datum) (caddr datum)
+              (abbreviate (cadr datum))))
+    ((proposals)
+     ;; A job's diff, made into proposals; what did not fit is told.
+     (let* ((dir (cadr datum))
+            (changes (caddr datum))
+            (skipped (cadddr datum))
+            (failures (filter-map (lambda (c)
+                                    (let ((r (propose (car c) (cadr c) (caddr c))))
+                                      (and (string? r) (format "~a: ~a" (abbreviate (car c)) r))))
+                                  changes)))
+       (agent-send (list 'job-accepted dir failures))
+       (message "Agent: ~a proposals from the job~a~a" (- (length changes) (length failures))
+                (if (null? failures) "" (format "; did not fit: ~a" (join-strings failures "; ")))
+                (if (null? skipped) "" (format "; ~a" (join-strings skipped "; "))))))
     ((call)
      ;; The agent calls a command: Hubert checks and runs it (ai-call), and
      ;; may ask you first.
@@ -298,7 +326,9 @@ was running continues from its saved chat when you ask again."
 (add-hook! 'tick agent-refresh-status!)
 (add-hook! 'dired-visit (lambda (dir) (agent-refresh-status!)))
 
-;;; Kinds: the briefs of all folders, (q 'brief "picker")
+;;; Kinds: the briefs of all folders, (q 'brief "picker"), and the jobs,
+;;; (q 'job (field 'state "running")). A job is a folder: open it to see
+;;; its conversation and report, delete it to stop the job.
 
 (define (agent-chats-folder) (string-append (home-directory) "/chats"))
 
@@ -333,3 +363,23 @@ was running continues from its saved chat when you ask again."
                                                     lines)))
                                      (if r (split-tags r) '())))
                        (changed . ,(mtime path))))))))
+
+(define (agent-org-keyword lines key)
+  (let ((prefix (string-append "#+" key ":")))
+    (exists (lambda (l) (and (string-prefix? prefix l)
+                             (string-trim-both (substring l (string-length prefix) (string-length l)))))
+            lines)))
+
+(define-kind 'job
+  #:paths (lambda ()
+            (filter (lambda (p) (string=? (path-last p) "job.org"))
+                    (walk-files (agent-chats-folder) '("job.org"))))
+  #:fields (lambda (path)
+             (if (and (agent-call?) (agent-private-brief? path))
+                 `((title . ,(path-last (path-parent path))) (private . #t) (text . ""))
+                 (let ((lines (read-lines path 12)))
+                   `((title . ,(or (agent-org-keyword lines "TITLE") (path-last (path-parent path))))
+                     (state . ,(or (agent-org-keyword lines "STATE") ""))
+                     (folder . ,(or (agent-org-keyword lines "FOLDER") ""))
+                     (started . ,(or (agent-org-keyword lines "STARTED") ""))
+                     (changed . ,(mtime path)))))))

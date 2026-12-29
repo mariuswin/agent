@@ -12,8 +12,10 @@
 ;;;   (model NAME (editor . CTX))           (queued)  (done)  (stopped)
 ;;;   (status (editor . CTX))               (error MESSAGE)  (note MESSAGE)
 ;;;   (notebook (editor . CTX))             (status (model . NAME) (tokens . N)
-;;;                                           (cost . $) (month . $) ...)
-;;;                                         (notebook PATH)
+;;;   (job (task . T) (done-when . D)         (cost . $) (month . $) ...)
+;;;        (editor . CTX))                  (notebook PATH)
+;;;   (accept-job (editor . CTX))           (job-done DIR STATE TITLE)
+;;;   (job-accepted DIR FAILURES)           (proposals DIR ((PATH OLD NEW) ...) SKIPPED)
 ;;;
 ;;; CTX is Hubert's (editor-context). TOOLS is Hubert's (ai-tools), a list
 ;;; of (name doc (param ...)): with it the tools are Hubert's commands, and
@@ -27,7 +29,9 @@
 ;;; The chat is the current chat of the notebook of the folder in CTX,
 ;;; on the model its brief names. (model ...) writes a model on the brief,
 ;;; (status ...) asks for the status line's numbers, (notebook ...) for
-;;; the notebook's folder. After each turn ~/chats is committed.
+;;; the notebook's folder. After each turn ~/chats is committed. (job ...)
+;;; starts a background job; (accept-job ...) answers with its diff as
+;;; proposals for Hubert to make, and Hubert says which did not fit.
 
 (define-module (agent serve)
   #:use-module (agent loop)
@@ -38,11 +42,13 @@
   #:use-module (agent notebook)
   #:use-module (agent providers)
   #:use-module (agent costs)
+  #:use-module (agent jobs)
   #:use-module (ice-9 match)
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 threads)
   #:use-module (srfi srfi-1)
-  #:export (serve set-running-jobs! emit))
+  #:use-module (srfi srfi-11)
+  #:export (serve emit))
 
 (define out-lock (make-mutex))
 
@@ -154,7 +160,7 @@
            (cost-known . ,(messages-cost-known? messages))
            (month . ,(car (month-total)))
            (limit . ,(monthly-limit))
-           (jobs . ,(running-jobs))))
+           (jobs . ,(length (running-jobs)))))
 
 (define (chat-tokens* messages)
   (let ((last (find (lambda (m) (and (eq? (car m) 'assistant) (assq-ref (cdr m) 'usage)))
@@ -167,9 +173,47 @@
 (define (emit-status! notebook)
   (apply emit (status-of notebook (load-messages (string-append notebook "/current.scm")))))
 
-;; Running jobs, counted by (agent jobs) through this procedure.
-(define running-jobs (lambda () 0))
-(define (set-running-jobs! proc) (set! running-jobs proc))
+;;; Jobs
+
+(define watched (make-hash-table))      ; job folder -> #t while watched
+
+(define (watch-job! dir)
+  ;; Tell Hubert when the job ends.
+  (unless (hash-ref watched dir)
+    (hash-set! watched dir #t)
+    (call-with-new-thread
+     (lambda ()
+       (let loop ()
+         (when (job-running? dir)
+           (sleep 2)
+           (loop)))
+       (hash-remove! watched dir)
+       (emit 'job-done dir (job-state dir) (job-title dir))
+       (emit-status! (dirname (dirname dir)))))))
+
+(set-job-started-hook! watch-job!)
+
+(define (editor-path editor)
+  (let ((file (assq-ref* editor 'file)))
+    (if (string? file) file (editor-folder editor))))
+
+(define (handle-job! fields)
+  (let* ((editor (or (assq-ref fields 'editor) '()))
+         (notebook (notebook-folder (editor-folder editor)))
+         (dir (start-job! notebook (or (assq-ref fields 'task) "")
+                          #:done-when (or (assq-ref fields 'done-when) ""))))
+    (emit 'note (format #f "job started: ~a" (job-title dir)))
+    (emit-status! notebook)))
+
+(define (handle-accept-job! fields)
+  ;; The job folder you are in, else the newest finished job of the folder.
+  (let* ((editor (or (assq-ref fields 'editor) '()))
+         (dir (or (job-dir-of (editor-path editor))
+                  (newest-done-job (notebook-folder (editor-folder editor))))))
+    (if (not dir)
+        (emit 'error "no finished job here: open its folder (agent-notebook, then jobs/)")
+        (let-values (((proposals skipped) (job-proposals dir)))
+          (emit 'proposals dir proposals skipped)))))
 
 ;;; Briefs when you leave a folder
 
@@ -305,6 +349,13 @@
     (('result id status text) (deliver-answer! id (cons status text)))
     (('stop) (request-stop!))
     (('model name . fields) (handle-model! name fields))
+    (('job . fields) (handle-job! fields))
+    (('accept-job . fields) (handle-accept-job! fields))
+    (('job-accepted dir failures)
+     (accept-job! dir failures)
+     (emit 'note (format #f "took job ~a~a" (job-title dir)
+                         (if (null? failures) "" (format #f "; ~a changes did not fit" (length failures)))))
+     (emit-status! (dirname (dirname dir))))
     (('status . fields)
      (emit-status! (notebook-folder (editor-folder (or (assq-ref fields 'editor) '())))))
     (('notebook . fields)
@@ -315,6 +366,8 @@
 
 (define (serve)
   "Read requests from stdin until it closes."
+  ;; Jobs that ran on while the harness was away.
+  (for-each watch-job! (false-if-exception (running-jobs)))
   (let loop ()
     (let ((line (read-line)))
       (unless (eof-object? line)

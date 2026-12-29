@@ -268,7 +268,7 @@ The model only ever asks. Hubert decides and acts.
 
 ## Build order
 
-The first step needs no editor at all, so it can start now.
+The first step needs no editor at all, so it can start now. Background jobs (step 7) were moved up, after step 5.
 
 | Step | Build | Done when |
 | --- | --- | --- |

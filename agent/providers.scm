@@ -102,9 +102,8 @@
 (define (passage-key name)
   "The key in ~/pass/api/NAME.age, through passage, or #f."
   (and (file-exists? (string-append (passage-dir) "/api/" name ".age"))
-       (begin
-         (setenv "PASSAGE_DIR" (passage-dir))
-         (run-quiet "passage" "show" (string-append "api/" name)))))
+       (run-quiet "env" (string-append "PASSAGE_DIR=" (passage-dir))
+                  "passage" "show" (string-append "api/" name))))
 
 (define (secret-service-key name)
   (run-quiet "secret-tool" "lookup" "service" "pi" "provider" name))

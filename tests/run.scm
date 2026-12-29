@@ -17,6 +17,8 @@
              (agent providers)
              (agent costs)
              (agent import)
+             (agent jobs)
+             (srfi srfi-11)
              (tests mock))
 
 (define tmp
@@ -404,7 +406,7 @@
                 (else (loop (cons e events))))))
           (let ((first-request (first (requests))))
             (test-equal "Hubert's tools are offered, in order, then the notebook's"
-              '("eval-scheme" "read-file" "edit-notebook" "leave-note")
+              '("eval-scheme" "read-file" "edit-notebook" "leave-note" "start-job")
               (map (lambda (t) (assoc-ref t "name")) (vector->list (assoc-ref first-request "tools"))))
             (test-equal "with string parameters" #("code")
               (assoc-ref (assoc-ref (vector-ref (assoc-ref first-request "tools") 0) "parameters")
@@ -793,6 +795,85 @@ insert into node_note values ('m2','n2','delta','Delivered already.','2026-12-28
       (write-text! (brief-file (chats-path "code/delta")) "#+TITLE: mine\n")
       (import-pi #:hub hub #:say (const #t))
       (test-equal "a second run changes nothing" "#+TITLE: mine\n" (brief-text (chats-path "code/delta"))))))
+
+;;; Background jobs
+
+(test-group "a diff as proposals"
+  (test-equal "hunks, a new file, a deleted one"
+    '(("a.txt" "one\ntwo\nthree\n" "one\n2\nthree\n")
+      ("new.txt" "" "fresh\n")
+      ("old.txt" deleted)
+      ("end.txt" "x\ny" "x\nz\n"))
+    (parse-diff (string-append
+                 "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n"
+                 "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n"
+                 "diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0..1\n--- /dev/null\n+++ b/new.txt\n"
+                 "@@ -0,0 +1 @@\n+fresh\n"
+                 "diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n--- a/old.txt\n+++ /dev/null\n"
+                 "@@ -1 +0,0 @@\n-gone\n"
+                 "diff --git a/end.txt b/end.txt\n--- a/end.txt\n+++ b/end.txt\n"
+                 "@@ -1,2 +1,2 @@\n x\n-y\n\\ No newline at end of file\n+z\n"))))
+
+(test-group "a background job"
+  (let* ((project (home-path "code/zeta"))
+         (notebook (chats-path "code/zeta")))
+    (git-repo! project)
+    (write-file "home/code/zeta/a.txt" "one\ntwo\nthree\n")
+    (system* "git" "-C" project "add" "a.txt")
+    (system* "git" "-C" project "commit" "-q" "-m" "first")
+    (write-file "home/code/zeta/a.txt" "one\ntwo\nthree\nfour\n")    ; not committed
+    (write-file "home/code/zeta/notes.txt" "untracked\n")
+    (write-file "home/chats/code/zeta/brief.org" "#+TITLE: zeta\n* State\nThree lines.\n* Next\nMore.\n")
+    (agent-script (string-append (getcwd) "/bin/agent"))
+    (parameterize ((retry-delays '(0 0 0)))
+      (with-mock (list (call-reply "shell" '((command . "cat notes.txt && grep -c . a.txt")) #:id "s1")
+                       (call-reply "edit-file" '((path . "a.txt") (old . "two\n") (new . "2\n")) #:id "e1")
+                       (text-reply "Changed two to 2 in a.txt."))
+        (lambda (url requests)
+          (setenv "OPENAI_API_KEY" "test-key")
+          (setenv "AGENT_BASE_URL" url)
+          (let ((dir (start-job! notebook "Write two as a digit" #:done-when "a.txt says 2")))
+            (test-assert "it runs" (job-running? dir))
+            (test-assert "it counts" (member dir (running-jobs)))
+            (let wait ((n 0))
+              (when (and (job-running? dir) (< n 300))
+                (usleep 100000)
+                (wait (1+ n))))
+            (unsetenv "AGENT_BASE_URL")
+            (unsetenv "OPENAI_API_KEY")
+            (test-equal "it ends done" "done" (job-state dir))
+            (let ((shell-output (assoc-ref (car (outputs (second (requests)))) "output")))
+              (test-assert "its copy has your uncommitted and untracked files"
+                (and (string-contains shell-output "untracked") (string-contains shell-output "4"))))
+            (test-assert "it started from the brief and the task"
+              (let ((r (first (requests))))
+                (and (string-contains (assoc-ref r "instructions") "background job")
+                     (string-contains (assoc-ref r "instructions") "Three lines."))))
+            (test-equal "with only its own tools" '("read-file" "edit-file" "shell")
+              (map (lambda (t) (assoc-ref t "name")) (vector->list (assoc-ref (first (requests)) "tools"))))
+            (test-equal "your files are untouched" "one\ntwo\nthree\nfour\n" (read-text (string-append project "/a.txt")))
+            (test-assert "the report" (string-contains (read-text (string-append dir "/report.org")) "Changed two to 2"))
+            (test-assert "the diff, against your state"
+              (string-contains (read-text (string-append dir "/diff.patch")) "-two\n+2\n three\n four"))
+            (test-assert "its copy is gone" (not (file-exists? (job-ref* dir "WORK"))))
+            (let-values (((proposals skipped) (job-proposals dir)))
+              (test-equal "accepting proposes the change in your file"
+                (list (list (string-append project "/a.txt") "one\ntwo\nthree\nfour\n" "one\n2\nthree\nfour\n"))
+                proposals)
+              (test-equal "nothing left over" '() skipped))
+            (test-equal "it is the newest finished job here" dir (newest-done-job notebook))
+            (accept-job! dir '())
+            (test-equal "taken" "accepted" (job-state dir))
+            (test-assert "one line in the brief"
+              (string-contains (brief-text notebook) "Three lines.\n- Job "))
+            (test-equal "the job's folder from a file in it" dir (job-dir-of (string-append dir "/report.org")))))))
+    (parameterize ((max-jobs 0))
+      (test-equal "at most so many at once" 'error
+        (car (parameterize ((current-notebook notebook))
+               (call-tool "start-job" "{\"task\":\"x\",\"done_when\":\"y\"}")))))
+    (parameterize ((in-job? #t) (current-notebook notebook))
+      (test-equal "a job starts no job" 'error
+        (car (call-tool "start-job" "{\"task\":\"x\",\"done_when\":\"y\"}"))))))
 
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "agent")
