@@ -229,6 +229,7 @@ was running continues from its saved chat when you ask again."
      (output-append agent-buffer (format "\n[stopped: ~a]\n\n> " (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
     ((status) (set! agent-status (cdr datum)))
+    ((chat) (set! agent-chat-private? (and (caddr datum) #t)))
     ((note) (message "Agent: ~a" (cadr datum)))
     ((notebook) (open-folder (cadr datum)))
     ((job-done)
@@ -345,6 +346,57 @@ was running continues from its saved chat when you ask again."
                                  (string-append (agent-chats-folder) "/root" f))))
                 (under? path mirror)))
             agent-private-folders))))
+
+;;; Private folders stay out of other chats: Hubert's guard keeps them from
+;;; read-file, propose-edit and q while the agent works for a chat that is
+;;; not private. The harness says at each turn whose chat it is.
+
+(define agent-chat-private? #f)
+
+(define agent-private-cache (make-hash-table)) ; notebook folder -> (mtime . private?)
+
+(define (agent-brief-private? dir)
+  ;; Whether DIR/brief.org says #+PRIVATE: t (read again when it changed).
+  (let* ((brief (string-append dir "/brief.org"))
+         (m (mtime brief)))
+    (and (> m 0)
+         (let ((c (hash-ref agent-private-cache dir)))
+           (if (and c (= (car c) m))
+               (cdr c)
+               (let ((v (and (exists (lambda (l) (string-match "^#\\+private:[ \t]*(t|yes|true)[ \t]*$"
+                                                               (string-downcase l)))
+                                     (read-lines brief 30))
+                             #t)))
+                 (hash-set! agent-private-cache dir (cons m v))
+                 v))))))
+
+(define (agent-private-path? path)
+  ;; In a private folder, in its notebook, or in a notebook whose brief
+  ;; says it is private.
+  (let ((chats (agent-chats-folder)))
+    (or (exists (lambda (f) (under? path (expand-home f))) agent-private-folders)
+        (and (under? path chats)
+             (or (agent-private-brief-path? path)
+                 (let loop ((dir (if (file-is-directory?* path) path (path-parent path))))
+                   (and (under? dir chats)
+                        (or (agent-brief-private? dir)
+                            (and (not (string=? dir chats)) (loop (path-parent dir)))))))))))
+
+(define (file-is-directory?* p) (false-if-exception (file-is-directory? p)))
+
+(define (agent-private-brief-path? path)
+  ;; Under the notebook (mirror) of a private folder.
+  (let ((home (home-directory)))
+    (exists (lambda (f)
+              (let ((f (expand-home f)))
+                (under? path (if (under? f home)
+                                 (string-append (agent-chats-folder) (substring f (string-length home) (string-length f)))
+                                 (string-append (agent-chats-folder) "/root" f)))))
+            agent-private-folders)))
+
+(add-agent-path-guard!
+ (lambda (path)
+   (and (not agent-chat-private?) (agent-private-path? path))))
 
 (define-kind 'brief
   #:paths (lambda ()

@@ -243,6 +243,20 @@ else the one on the brief's #+MODEL: line, else the default."
       (or (let ((m (brief-model notebook))) (and m (normalize-model-name m)))
           (default-model-name))))
 
+;; A chat that is not private does not see private folders, nor their
+;; notebooks, in the harness's own tools (read_file).
+(define (private-path? path)
+  (or (private-folder? path)
+      (and (under? path (chats-folder))
+           (let ((nb (notebook-folder (if (false-if-exception (file-is-directory? path))
+                                          path (dirname path)))))
+             (and (not (string=? nb (chats-folder))) (notebook-private? nb))))))
+
+(set-extra-blocked!
+ (lambda (path)
+   (let ((nb (current-notebook)))
+     (and nb (not (notebook-private? nb)) (private-path? path)))))
+
 ;;; Tasks
 
 (define open-task-rx (make-regexp "^\\*+[ \t]+(TODO|NEXT|WAITING)[ \t]+(.*)$"))

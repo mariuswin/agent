@@ -137,7 +137,16 @@ a project gets a notebook of its own when you write its `brief.org`.
 - **Private folders** (`private!`, `AGENT_PRIVATE`, or `#+PRIVATE: t` in
   a brief) are notebooks of their own whose chats use only the trusted
   model; `agent-model` cannot change that, and the agent cannot remove
-  the `#+PRIVATE:` line. Other chats see a private project by name only.
+  the `#+PRIVATE:` line. Other chats see a private project by name only in
+  their brief's related lines; in Hubert a guard (`add-agent-path-guard!`)
+  keeps private folders and their notebooks from `read-file`,
+  `propose-edit` and `q` while the chat is not private (the harness says
+  at each turn whose chat it is), and the terminal's `read_file` refuses
+  them too.
+- **Open notebook files follow the harness:** Hubert re-reads an
+  unmodified buffer whose file changed on disk, so a `brief.org`,
+  `tasks.org` or `inbox.org` the harness wrote shows up where you have it
+  open. In a buffer you changed, saving overwrites the harness's version.
 
 ## Background jobs
 

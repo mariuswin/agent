@@ -83,11 +83,24 @@
   (test-equal "their related projects" '("beta" "gamma")
     (record-ref (car (q 'brief "Alpha")) 'related))
   (parameterize ((agent-call? #t))
-    (test-equal "the agent finds a private brief by name only" '()
+    (test-equal "a chat that is not private does not find private briefs" '()
       (q 'brief "Secret"))
-    (test-equal "but sees it is there" '("health" "notes")
+    (test-equal "neither by name" '()
+      (map title (q 'brief (lambda (r) (record-ref r 'private)))))
+    (test-equal "nor one that says #+PRIVATE: t" '() (q 'brief "Another secret"))
+    (test-assert "nor read them"
+      (agent-blocked-path? (string-append home "/chats/notes/brief.org")))
+    (test-assert "nor a private folder's files"
+      (agent-blocked-path? (string-append home "/health/2026/x.txt")))
+    (test-assert "other files it may"
+      (not (agent-blocked-path? (string-append home "/chats/code/alpha/brief.org")))))
+  (agent-event '(chat "/n" #t))
+  (parameterize ((agent-call? #t))
+    (test-equal "a private chat finds them by name" '("health" "notes")
       (sort (map title (q 'brief (lambda (r) (record-ref r 'private)))) string<?))
-    (test-equal "a brief that says #+PRIVATE: t too" '() (q 'brief "Another secret"))))
+    (test-assert "and reads them"
+      (not (agent-blocked-path? (string-append home "/health/2026/x.txt")))))
+  (agent-event '(chat "/n" #f)))
 
 (write-file (string-append home "/chats/code/alpha/jobs/20261229-1-fix/job.org")
             "#+TITLE: Fix the preview\n#+STATE: done\n#+FOLDER: /x\n* Task\nFix it.\n")

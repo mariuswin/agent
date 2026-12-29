@@ -875,6 +875,18 @@ insert into node_note values ('m2','n2','delta','Delivered already.','2026-12-28
       (test-equal "a job starts no job" 'error
         (car (call-tool "start-job" "{\"task\":\"x\",\"done_when\":\"y\"}"))))))
 
+(test-group "private folders stay out of other chats"
+  (write-file "home/health/results.txt" "Secret test phrase.\n")
+  (parameterize ((private-folders (list (home-path "health"))))
+    (parameterize ((current-notebook (chats-path "code/alpha")))
+      (test-equal "a private folder's file" 'error
+        (car (call-tool "read_file" (scm->json-string `((path . ,(home-path "health/results.txt")))))))
+      (test-equal "a private notebook's brief" 'error
+        (car (call-tool "read_file" (scm->json-string `((path . ,(chats-path "papers/thesis/brief.org"))))))))
+    (parameterize ((current-notebook (chats-path "health")))
+      (test-equal "a private chat reads them" 'ok
+        (car (call-tool "read_file" (scm->json-string `((path . ,(home-path "health/results.txt"))))))))))
+
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "agent")
 (system* "rm" "-rf" tmp)

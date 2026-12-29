@@ -17,7 +17,7 @@
             tool-schemas find-tool all-tools
             call-tool use-remote-tools! current-tools
             tool-error expand
-            blocked-path?))
+            blocked-path? set-extra-blocked!))
 
 (define-record-type <tool>
   (make-tool name description parameters procedure keep?)
@@ -129,12 +129,19 @@ Hubert, in their order, followed by the tools defined with #:keep?.
         ((absolute-file-name? path) path)
         (else (string-append (getcwd) "/" path))))
 
+;; Set by (agent notebook): whether PATH is private material the running
+;; chat may not see.
+(define extra-blocked? (const #f))
+(define (set-extra-blocked! proc) (set! extra-blocked? proc))
+
 (define (blocked-path? path)
-  "Passwords do not exist for the agent: ~/pass is blocked in every tool."
+  "Passwords do not exist for the agent: ~/pass is blocked in every tool,
+and private folders in a chat that is not private."
   (let* ((pass (string-append (home-folder) "/pass"))
          (real (or (false-if-exception (canonicalize-path path)) path)))
     (any (lambda (p) (or (string=? p pass)
-                         (string-prefix? (string-append pass "/") p)))
+                         (string-prefix? (string-append pass "/") p)
+                         (extra-blocked? p)))
          (list path real))))
 
 ;;; read_file

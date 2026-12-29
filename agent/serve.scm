@@ -16,6 +16,7 @@
 ;;;        (editor . CTX))                  (notebook PATH)
 ;;;   (accept-job (editor . CTX))           (job-done DIR STATE TITLE)
 ;;;   (job-accepted DIR FAILURES)           (proposals DIR ((PATH OLD NEW) ...) SKIPPED)
+;;;                                         (chat NOTEBOOK PRIVATE?)  at a turn's start
 ;;;
 ;;; CTX is Hubert's (editor-context). TOOLS is Hubert's (ai-tools), a list
 ;;; of (name doc (param ...)): with it the tools are Hubert's commands, and
@@ -305,6 +306,8 @@
                      (let ((chat (chat-for (editor-folder editor))))
                        (wait-for-brief! chat)
                        (left-folder! chat)
+                       ;; Hubert keeps private folders from a chat that is not private.
+                       (emit 'chat (chat-notebook chat) (notebook-private? (chat-notebook chat)))
                        (add-message! chat text editor)
                        chat))
                    (lambda (key . args)
