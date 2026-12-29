@@ -1,9 +1,9 @@
 # agent: notes for Claude
 
 - The user's spec is `Agent spec one assistant, a brief per folder/Agent
-  spec one assistant, a brief per folder.md` (with its image). It replaces
-  SPEC.md (the older Pi design). Don't edit either; record deviations in
-  DEVIATIONS.md. Work follows the spec's build order.
+  spec one assistant, a brief per folder.md` (with its image). Don't edit
+  it; decisions that differ from it go into the README's "Decisions"
+  section, briefly. Work follows the spec's build order.
 - The harness is our own Guile program (modules under `agent/`), in its
   own process, started by Hubert later. It does not depend on Pi; Pi is
   only a reference for streaming, retries and loop limits.
@@ -16,8 +16,8 @@
   named `agent` (`git -C ~/Sync/Code/hubert worktree add
   ~/Sync/Code/hubert-agent agent`), run Hubert's tests, clippy and fmt
   there, and rebase on main before merging. Never force-push main.
-- The wider design (kinds, q, Guix, passwords) is in ~/Sync/Code/machine
-  (SPEC.md).
+- Kinds and q are built as Scheme in Hubert; their design is in
+  ~/Sync/Code/machine/SPEC.md (with Guix and passwords).
 - This machine is NixOS: `nix develop -c make check` runs the tests (Guile,
   guile-gnutls, guile-json come from flake.nix). Secrets: never print an
   API key. The harness reads provider keys itself from KeePassXC (Secret

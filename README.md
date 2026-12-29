@@ -5,8 +5,8 @@ works on your buffers with your commands, keeps one notebook per folder,
 and Hubert decides what it may do. The harness is a small Guile program
 of its own.
 
-Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>),
-and where the code differs from it, [DEVIATIONS.md](DEVIATIONS.md).
+Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>);
+decisions made since are below.
 
 **Status:** build steps 1 and 2 of 8. The loop streams answers, runs
 tools, retries lost connections and continues after a crash; the chat is
@@ -51,6 +51,21 @@ The key is read at start from KeePassXC (the Secret Service entry with
 
 The chat is `current.scm` in the folder's notebook: the project's top
 folder mirrored under `~/chats`, or `--chat FILE`.
+
+## Decisions
+
+- **No window beside yours.** The chat is a page of its own. The agent
+  points by highlighting lines in your buffer or jumping there (Escape
+  returns), answers short questions in the margin, and splits the view
+  only when you ask.
+- **Ctrl+Enter sends,** here and wherever text is sent.
+- **Hubert and the harness talk over pipes,** one Scheme datum per line,
+  instead of a socket.
+- **Kinds and `q` are Scheme in Hubert;** the machine spec describes them.
+- **Keys come from KeePassXC** until there is `~/pass`.
+- **The Chat Completions adapter came early** (RedPill, Z.ai). It has no
+  attestation check and no labels yet, so real mail stays out until
+  step 8.
 
 ## Layout
 

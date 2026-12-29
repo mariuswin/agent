@@ -12,7 +12,7 @@
 ;;; first time you ask, and talks to it in Scheme data, one datum per line
 ;;; (see agent/serve.scm in this repository). The answer streams into the
 ;;; buffer *agent*, a page of its own (no windows beside yours; see
-;;; DEVIATIONS.md). Earlier questions and answers on it are protected; you
+;;; the README's decisions). Earlier questions and answers on it are protected; you
 ;;; write after the last "> ", and an answer goes in above anything you
 ;;; write meanwhile.
 
