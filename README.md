@@ -1,4 +1,4 @@
-# agent
+# schemer
 
 One assistant inside [Hubert](https://github.com/mariuswin/hubert). It
 works on your buffers with your commands, keeps one notebook per folder,
