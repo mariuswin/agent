@@ -8,12 +8,15 @@ of its own.
 Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>);
 decisions made since are below.
 
-**Status:** build steps 1 to 3 of 8. The loop streams answers, runs
+**Status:** build steps 1 to 4 of 8. The loop streams answers, runs
 tools, retries lost connections and continues after a crash; the chat is
 a page in Hubert you write on. In Hubert the tools are Hubert's commands
 with `#:ai`, checked by Hubert on every call: `eval-scheme` runs a short
 Guile program with `q` in Guile's sandbox, `read-file` reads a buffer
-with your unsaved text. It finds your notes and cannot find a password.
+with your unsaved text, `propose-edit` changes a buffer as a proposal you
+answer. It finds your notes and cannot find a password. Its cursor shows
+in its own colour where it reads and writes, and a stop key ends its turn
+at once.
 
 ## In Hubert
 
@@ -31,7 +34,15 @@ are protected, and what you write while it answers stays under the
 answer. Alt+A from your code turns to the page and notes your selection,
 which goes with the next question. `agent-show` turns to the page,
 `agent-restart` ends the harness, and the status segment `agent` shows
-when it is working.
+when it is working. Escape on the page (or `agent-stop` anywhere) stops
+a running turn.
+
+The agent's edits arrive as proposals in the buffer: the new text marked,
+the old text struck through below it. Ctrl+Enter in one accepts it,
+`reject-proposal` puts the old text back, `next-proposal` finds the
+next. You may change a proposal before you accept it. After accepting,
+one undo takes the whole change back. The agent hears your answers, and
+what you changed, with your next message.
 
 ## In a terminal
 
@@ -69,6 +80,14 @@ folder mirrored under `~/chats`, or `--chat FILE`.
   out when page or the shell need it.
 - **The eval tool is called `eval-scheme`,** a Hubert command like the
   others (a command named `eval` would hide Guile's `eval`).
+- **A proposal is in the text at once,** as one undo step, marked until
+  you answer it; accepting only drops the marks. So you can edit it
+  first, and one undo removes it after accepting. Saving before you
+  answer saves it too. Undoing a proposal you have not answered takes it
+  back without telling the agent.
+- **Escape stops** a turn, on the chat page only (elsewhere it keeps its
+  job); `agent-stop` works everywhere. Messages sent during a stopped
+  turn stay in the chat for the next one.
 - **Keys come from KeePassXC** until there is `~/pass`.
 - **The Chat Completions adapter came early** (RedPill, Z.ai). It has no
   attestation check and no labels yet, so real mail stays out until

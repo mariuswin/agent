@@ -311,7 +311,7 @@
       (if (eof-object? line)
           (reverse acc)
           (let ((e (call-with-input-string line read)))
-            (if (memq (car e) '(done error))
+            (if (memq (car e) '(done stopped error))
                 (reverse (cons e acc))
                 (loop (cons e acc))))))))
 
@@ -389,6 +389,58 @@
           (test-equal "Hubert's result goes to the model" "(\"Moving the picker to Guile\")"
             (assoc-ref (car (outputs (second (requests)))) "output"))
           (close-port port))))))
+
+;;; Stopping
+
+(parameterize ((retry-delays '(0 0 0)))
+  (test-group "stopping while the answer streams"
+    (with-mock (list (stall-reply (list (delta-event "The fi")) 5))
+      (lambda (url requests)
+        (let ((chat (open-chat (model-for url) #:file (fresh-chat-file)))
+              (stop #f)
+              (start (get-internal-real-time)))
+          (add-user-message! chat "Hi")
+          (test-equal "the turn ends as stopped" 'stopped
+            (run-turn chat #:on-text (lambda (t) (set! stop #t)) #:stopped? (lambda () stop)))
+          (test-assert "at once, not after the stall"
+            (< (- (get-internal-real-time) start) (* 2 internal-time-units-per-second)))
+          (test-equal "the text so far stays in the chat" "The fi"
+            (message-ref (last (chat-messages chat)) 'text))))))
+
+  (test-group "stopping before a tool runs"
+    (with-mock (list (call-reply "read_file" `((path . ,hello))))
+      (lambda (url requests)
+        (let ((chat (open-chat (model-for url) #:file (fresh-chat-file))))
+          (add-user-message! chat "Read it")
+          (test-equal "the turn ends as stopped" 'stopped
+            (run-turn chat #:stopped? (lambda () (> (length (chat-messages chat)) 1))))
+          (test-equal "the call is not run" '(user assistant tool) (roles chat))
+          (test-assert "and says so" (string-contains (message-ref (last (chat-messages chat)) 'output)
+                                                      "stopped"))))))
+
+  (test-group "serve: stopping while Hubert runs a call"
+    (with-mock (list (call-reply "read-file" '((path . "x"))))
+      (lambda (url requests)
+        (let ((port (open-pipe* OPEN_BOTH "env" "OPENAI_API_KEY=test-key"
+                                (string-append "AGENT_BASE_URL=" url)
+                                "guile" "--no-auto-compile" "-L" (getcwd)
+                                "-e" "main" "-s" "bin/agent" "--serve")))
+          (write '(ask (text . "Read x") (editor) (tools ("read-file" "Read PATH." ("path")))) port)
+          (newline port)
+          (force-output port)
+          (let loop ()
+            (let ((e (call-with-input-string (read-line port) read)))
+              (case (car e)
+                ((call) (write '(stop) port) (newline port) (force-output port) (loop))
+                ((done stopped error) (test-equal "the turn ends as stopped" '(stopped) e))
+                (else (loop)))))
+          (test-equal "nothing more goes to the model" 1 (length (requests)))
+          (close-port port))))))
+
+(test-group "notes for the agent"
+  (test-assert "go with the next message"
+    (string-contains (editor-context->text '((notes "The user accepted your edit in a.txt.")))
+                     "Since your last answer:\n- The user accepted your edit in a.txt.")))
 
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "agent")

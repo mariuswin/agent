@@ -10,6 +10,7 @@
   #:use-module (agent model)
   #:use-module (agent context)
   #:use-module (agent tools)
+  #:use-module (agent http)
   #:use-module (ice-9 match)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
@@ -68,13 +69,18 @@
                    (on-retry (const #t))
                    (on-tool (const #t))
                    (confirm (const #f))
-                   (waiting-messages (const '())))
+                   (waiting-messages (const '()))
+                   (stopped? (const #f)))
   "Run the chat until the model has no more requests; return its last text.
 ON-TEXT gets the model's text as it arrives, (ON-TOOL call) is called
 before each tool runs, (CONFIRM question) asks the user and returns true to
-go on, and WAITING-MESSAGES returns what the user typed meanwhile."
+go on, and WAITING-MESSAGES returns what the user typed meanwhile. When
+(STOPPED?) turns true the turn ends at once: an answer being streamed is
+cut off (kept as far as it came), calls not run get an error result, and
+the symbol stopped is returned."
   (let ((calls 0)
-        (failures (make-hash-table)))
+        (failures (make-hash-table))
+        (streamed '()))                 ; text of the answer coming in, newest first
     (define (stop! remaining)
       (for-each (lambda (call)
                   (append-to-chat! chat (tool-message call 'error
@@ -88,6 +94,7 @@ go on, and WAITING-MESSAGES returns what the user typed meanwhile."
           (() #t)
           ((call . rest)
            (cond
+            ((stopped?) (stop! pending))
             ((and (>= calls (max-tool-calls))
                   (not (confirm (format #f "~a tool calls in this turn. Go on?" calls))))
              (stop! pending))
@@ -108,20 +115,40 @@ go on, and WAITING-MESSAGES returns what the user typed meanwhile."
                        (begin (hash-set! failures key 0) (next rest))
                        (stop! rest))
                    (next rest)))))))))
+    (define (ask messages)
+      ;; The model's reply, or #f when the user stopped it.
+      (set! streamed '())
+      (parameterize ((current-cancel stopped?))
+        (with-exception-handler
+            (lambda (e)
+              (if (cancelled? e)
+                  (let ((text (string-concatenate-reverse streamed)))
+                    (unless (string-null? text)
+                      (append-to-chat! chat (make-message 'assistant `((text . ,text)))))
+                    #f)
+                  (raise-exception e)))
+          (lambda ()
+            (ask-model (chat-model chat) (build-context messages)
+                       #:on-text (lambda (s) (set! streamed (cons s streamed)) (on-text s))
+                       #:on-retry on-retry))
+          #:unwind? #t)))
     (let loop ()
       (let* ((messages (chat-messages chat))
              (pending (pending-calls messages)))
         (cond
          ((pair? pending)
-          (when (run-calls! pending)
-            (for-each (lambda (text) (add-user-message! chat text))
-                      (waiting-messages))
-            (loop)))
+          (if (run-calls! pending)
+              (begin
+                (for-each (lambda (text) (add-user-message! chat text))
+                          (waiting-messages))
+                (loop))
+              (and (stopped?) 'stopped)))
          ((or (null? messages)
               (eq? (message-role (last messages)) 'assistant))
           (and (pair? messages) (message-ref (last messages) 'text)))
+         ((stopped?) 'stopped)
          (else
-          (let ((reply (ask-model (chat-model chat) (build-context messages)
-                                  #:on-text on-text #:on-retry on-retry)))
-            (append-to-chat! chat reply)
-            (loop))))))))
+          (let ((reply (ask messages)))
+            (if reply
+                (begin (append-to-chat! chat reply) (loop))
+                'stopped))))))))

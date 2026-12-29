@@ -59,18 +59,29 @@ Other errors raise &model-error."
     (let ((result
            (with-exception-handler
                (lambda (e)
-                 (if (and (retryable? e) (pair? delays))
-                     (cons 'retry (describe e))
-                     (raise-exception
-                      (if (model-error? e) e (make-model-error (describe e))))))
+                 (cond ((cancelled? e) (raise-exception e))
+                       ((and (retryable? e) (pair? delays))
+                        (cons 'retry (describe e)))
+                       (else
+                        (raise-exception
+                         (if (model-error? e) e (make-model-error (describe e)))))))
              (lambda () ((model-complete model) request on-text))
              #:unwind? #t)))
       (match result
         (('retry . reason)
          (on-retry attempt (car delays) reason)
-         (sleep* (car delays))
+         (wait-unless-cancelled (car delays))
          (loop (cdr delays) (1+ attempt)))
         (reply reply)))))
+
+(define (wait-unless-cancelled seconds)
+  ;; Sleeps SECONDS; a stop meanwhile raises &cancelled.
+  (let ((cancel? (current-cancel)))
+    (let loop ((left seconds))
+      (when (cancel?) (raise-exception (make-cancelled)))
+      (when (> left 0)
+        (sleep* (min left 0.1))
+        (loop (- left 0.1))))))
 
 (define (sleep* seconds)
   (when (> seconds 0)

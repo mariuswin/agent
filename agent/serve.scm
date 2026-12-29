@@ -8,14 +8,18 @@
 ;;;        (tools . TOOLS))                 (tool NAME ARGS)   a tool runs
 ;;;   (answer ID #t)                        (call ID NAME ARGS) run it, Hubert
 ;;;   (result ID ok|error TEXT)             (retry N SECONDS REASON)
-;;;                                         (confirm ID QUESTION)
-;;;                                         (queued)  (done)  (error MESSAGE)
+;;;   (stop)                                (confirm ID QUESTION)
+;;;                                         (queued)  (done)  (stopped)
+;;;                                         (error MESSAGE)
 ;;;
 ;;; CTX is Hubert's (editor-context). TOOLS is Hubert's (ai-tools), a list
 ;;; of (name doc (param ...)): with it the tools are Hubert's commands, and
 ;;; every call goes back to Hubert as (call ...), which checks it and
 ;;; answers (result ...). A message sent while a turn runs is added after
-;;; the current tool calls. The harness ends when stdin closes.
+;;; the current tool calls. (stop) ends the running turn at once: the
+;;; answer streaming in is cut off, a call waiting for Hubert gets an error,
+;;; and messages sent meanwhile go into the chat without a new turn. The
+;;; harness ends when stdin closes.
 
 (define-module (agent serve)
   #:use-module (agent loop)
@@ -48,13 +52,24 @@
     (set! next-question (1+ next-question))
     next-question))
 
+;; Set by (stop) until the next turn starts.
+(define stop-requested? #f)
+
 (define (wait-answer id)
+  ;; The answer for ID, or the symbol stopped after (stop).
   (with-mutex answer-lock
     (let wait ()
       (let ((a (hash-ref answers id 'none)))
-        (if (eq? a 'none)
-            (begin (wait-condition-variable answer-ready answer-lock) (wait))
-            (begin (hash-remove! answers id) a))))))
+        (cond ((not (eq? a 'none)) (hash-remove! answers id) a)
+              (stop-requested? 'stopped)
+              (else (wait-condition-variable answer-ready answer-lock) (wait)))))))
+
+(define (stopped?) stop-requested?)
+
+(define (request-stop!)
+  (with-mutex answer-lock
+    (set! stop-requested? #t)
+    (broadcast-condition-variable answer-ready)))
 
 (define (ask-user question)
   (let ((id (next-id!)))
@@ -67,6 +82,7 @@
     (emit 'call id name args)
     (match (wait-answer id)
       (((and status (or 'ok 'error)) . text) (cons status text))
+      ('stopped (cons 'error "Stopped by the user."))
       (other (cons 'error (format #f "bad result from Hubert: ~s" other))))))
 
 (define current-tools #f)
@@ -113,31 +129,42 @@
 (define (run-turns! chat)
   ;; Runs turns until no message is waiting.
   (let loop ()
-    (catch #t
-      (lambda ()
-        (run-turn chat
-                  #:on-text (lambda (s) (emit 'text s))
-                  #:on-tool (lambda (call)
-                              (emit 'tool (assq-ref call 'name) (assq-ref call 'args)))
-                  #:on-retry (lambda (attempt delay reason)
-                               (emit 'retry attempt delay reason))
-                  #:confirm ask-user
-                  #:waiting-messages
-                  (lambda ()
-                    (map (match-lambda ((text . editor)
-                                        (add-message! chat text editor)
-                                        text))
-                         (take-queue!))
-                    '()))
-        (emit 'done))
-      (lambda (key . args)
-        (emit 'error (if (and (pair? args) (model-error? (car args)))
-                         (model-error-message (car args))
-                         (format #f "~a ~s" key args)))))
-    (let ((more (with-mutex queue-lock
-                  (if (null? queue)
-                      (begin (set! running? #f) #f)
-                      #t))))
+    (let* ((event
+            (catch #t
+              (lambda ()
+                (if (eq? 'stopped
+                         (run-turn chat
+                                   #:on-text (lambda (s) (emit 'text s))
+                                   #:on-tool (lambda (call)
+                                               (emit 'tool (assq-ref call 'name) (assq-ref call 'args)))
+                                   #:on-retry (lambda (attempt delay reason)
+                                                (emit 'retry attempt delay reason))
+                                   #:confirm ask-user
+                                   #:stopped? stopped?
+                                   #:waiting-messages
+                                   (lambda ()
+                                     (for-each (match-lambda ((text . editor)
+                                                              (add-message! chat text editor)))
+                                               (take-queue!))
+                                     '())))
+                    (begin
+                      ;; What was sent meanwhile stays in the chat for the
+                      ;; next turn.
+                      (for-each (match-lambda ((text . editor) (add-message! chat text editor)))
+                                (take-queue!))
+                      '(stopped))
+                    '(done)))
+              (lambda (key . args)
+                (list 'error (if (and (pair? args) (model-error? (car args)))
+                                 (model-error-message (car args))
+                                 (format #f "~a ~s" key args))))))
+           ;; Free before the turn's end is told, so the next question
+           ;; starts a turn instead of waiting in the queue.
+           (more (with-mutex queue-lock
+                   (if (null? queue)
+                       (begin (set! running? #f) #f)
+                       #t))))
+      (apply emit event)
       (when more
         (for-each (match-lambda ((text . editor) (add-message! chat text editor)))
                   (take-queue!))
@@ -156,6 +183,7 @@
                         (begin (set! running? #t) #t)))))
       (if start?
           (let ((chat (chat-for model (editor-folder editor))))
+            (with-mutex answer-lock (set! stop-requested? #f))
             (add-message! chat text editor)
             (call-with-new-thread (lambda () (run-turns! chat))))
           (emit 'queued)))))
@@ -169,5 +197,6 @@
           (('ask . fields) (handle-ask! model fields))
           (('answer id value) (deliver-answer! id value))
           (('result id status text) (deliver-answer! id (cons status text)))
+          (('stop) (request-stop!))
           (_ (emit 'error (format #f "unknown request: ~a" line))))
         (loop)))))

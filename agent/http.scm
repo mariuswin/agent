@@ -6,7 +6,8 @@
 ;;; guile-gnutls) and the chunked transfer decoding.
 ;;;
 ;;; A watchdog thread shuts the socket down when no byte has arrived for
-;;; IDLE-TIMEOUT seconds; the blocked read then sees end of file. Every
+;;; IDLE-TIMEOUT seconds, or when (current-cancel) says to stop; the
+;;; blocked read then sees end of file. A stop raises &cancelled. Every
 ;;; connection problem comes out as a &network-error, every answer other
 ;;; than 200 as an &http-error, so the caller can decide what to retry.
 
@@ -24,6 +25,8 @@
             network-error-message
             &http-error make-http-error http-error?
             http-error-status http-error-body
+            &cancelled make-cancelled cancelled?
+            current-cancel
             post-sse))
 
 (define-exception-type &network-error &error
@@ -35,6 +38,11 @@
   (status http-error-status)
   (body http-error-body))
 
+(define-exception-type &cancelled &error
+  make-cancelled cancelled?)
+
+;; A thunk; when it returns true, a request that runs ends at once.
+(define current-cancel (make-parameter (const #f)))
 
 ;; A server that closes the connection must raise an error, not end the
 ;; process.
@@ -148,6 +156,7 @@ the server closes the stream."
          (last (make-atomic-box (now)))
          (done (make-atomic-box #f))
          (timed-out (make-atomic-box #f))
+         (cancel? (current-cancel))
          (touch (lambda () (atomic-box-set! last (now))))
          (sock #f)
          (port #f)
@@ -163,10 +172,11 @@ the server closes the stream."
       (lambda ()
         (with-exception-handler
             (lambda (e)
-              (if (network-exception? e)
-                  (network-error (describe-exception e))
-                  (raise-exception e)))
+              (cond ((cancel?) (raise-exception (make-cancelled)))
+                    ((network-exception? e) (network-error (describe-exception e)))
+                    (else (raise-exception e))))
           (lambda ()
+            (when (cancel?) (raise-exception (make-cancelled)))
             (set! sock (connect-socket (uri-host uri)
                                        (or (uri-port uri) (if https? 443 80))))
             (set! watchdog
@@ -174,11 +184,12 @@ the server closes the stream."
                    (lambda ()
                      (let loop ()
                        (unless (atomic-box-ref done)
-                         (if (> (- (now) (atomic-box-ref last)) idle-timeout)
-                             (begin
-                               (atomic-box-set! timed-out #t)
-                               (false-if-exception (shutdown sock 2)))
-                             (begin (usleep 100000) (loop))))))))
+                         (cond ((cancel?)
+                                (false-if-exception (shutdown sock 2)))
+                               ((> (- (now) (atomic-box-ref last)) idle-timeout)
+                                (atomic-box-set! timed-out #t)
+                                (false-if-exception (shutdown sock 2)))
+                               (else (usleep 100000) (loop))))))))
             (set! port (if https? (tls-wrap sock (uri-host uri)) sock))
             (put-bytevector port (request-bytes uri headers (string->utf8 body)))
             (force-output port)
@@ -201,6 +212,8 @@ the server closes the stream."
               ;; returns; unbuffered, each event is read as it arrives.
               (setvbuf body-port 'none)
               (read-sse body-port touch on-event)
+              (when (cancel?)
+                (raise-exception (make-cancelled)))
               (when (atomic-box-ref timed-out)
                 (network-error "timed out"))))
           #:unwind? #t))

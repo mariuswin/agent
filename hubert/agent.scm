@@ -1,12 +1,15 @@
-;;; agent.scm: the assistant in Hubert (build step 2).
+;;; agent.scm: the assistant in Hubert.
 ;;;
 ;;; Load it from ~/.config/hubert/init.scm:
 ;;;
 ;;;   (load "/home/marius/Sync/Code/schemer/hubert/agent.scm")
 ;;;   (bind! global-map "Alt+KeyA" 'agent-ask)
 ;;;
-;;; It binds Ctrl+Enter: on the *agent* page it sends what you wrote,
-;;; elsewhere it still opens a line below.
+;;; It binds Ctrl+Enter: on the *agent* page it sends what you wrote, in a
+;;; proposed edit it accepts it, elsewhere it still opens a line below.
+;;; Escape on the page stops a running turn (agent-stop does it anywhere).
+;;; reject-proposal and next-proposal answer and find the agent's edits;
+;;; the agent hears your answers with your next message.
 ;;;
 ;;; Hubert starts the harness (bin/agent --serve) as its own process the
 ;;; first time you ask, and talks to it in Scheme data, one datum per line
@@ -52,6 +55,10 @@ the protocol of agent/serve.scm on stdin and stdout.")
 
 (define agent-page-ready? #f)
 (define agent-pending-editor '())       ; what Alt+A saw, sent with the next message
+(define agent-notes '())                ; for the agent with the next message, newest first
+
+(add-hook! 'proposal-answered
+  (lambda (note) (set! agent-notes (cons note agent-notes))))
 
 (define (agent-page!)
   ;; The chat page: earlier questions and answers are protected, you type
@@ -101,18 +108,36 @@ with Ctrl+Enter."
   (let ((text (string-trim-both (output-take-input agent-buffer))))
     (if (string=? text "")
         (message "Agent: write a question after the >")
-        (let ((editor agent-pending-editor))
+        (let ((editor (if (null? agent-notes)
+                          agent-pending-editor
+                          (append agent-pending-editor
+                                  (list (cons 'notes (reverse agent-notes)))))))
           (set! agent-pending-editor '())
+          (set! agent-notes '())
           (output-append agent-buffer "\n\n")
           (set! agent-busy? #t)
           (agent-send (list 'ask (cons 'text text) (cons 'editor editor)
                             (cons 'tools (ai-tools))))))))
 
 (define-command (agent-ctrl-enter)
-  "Ctrl+Enter: send on the *agent* page, a new line below elsewhere."
-  (if (agent-page? (editor-context))
-      (agent-send-input)
-      (open-line-below)))
+  "Ctrl+Enter: send on the *agent* page, accept a proposed edit the cursor
+is in, a new line below elsewhere."
+  (cond ((agent-page? (editor-context)) (agent-send-input))
+        ((proposal-here?) (accept-proposal))
+        (else (open-line-below))))
+
+(define-command (agent-stop)
+  "Stop the agent's turn at once."
+  (if agent-busy?
+      (agent-send '(stop))
+      (message "Agent: nothing to stop")))
+
+(define-command (agent-escape)
+  "Escape: stop a running turn on the *agent* page, else collapse the
+selection."
+  (if (and agent-busy? (agent-page? (editor-context)))
+      (agent-stop)
+      (collapse-selection)))
 
 (define-command (agent-show)
   "Turn to the *agent* page."
@@ -135,11 +160,18 @@ was running continues from its saved chat when you ask again."
     ((queued) (message "Agent: added to the running turn"))
     ((done)
      (set! agent-busy? #f)
+     (set-agent-cursor! #f)
      (output-append agent-buffer "\n\n> ")
      (unless (agent-page? (editor-context))
        (message "Agent: the answer is in *agent*")))
+    ((stopped)
+     (set! agent-busy? #f)
+     (set-agent-cursor! #f)
+     (output-append agent-buffer "\n[stopped]\n\n> ")
+     (message "Agent: stopped"))
     ((error)
      (set! agent-busy? #f)
+     (set-agent-cursor! #f)
      (output-append agent-buffer (format "\n[stopped: ~a]\n\n> " (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
     ((call)
@@ -172,6 +204,7 @@ was running continues from its saved chat when you ask again."
 ;; Ctrl+Enter sends on the agent page (a Scheme command now instead of the
 ;; built-in, so it can tell where it is).
 (bind! cua-map "Ctrl+Enter" 'agent-ctrl-enter)
+(bind! cua-map "Escape" 'agent-escape)
 
 ;; The sign in the status line: add agent to set-status-line! to see it.
 (define-status-segment (agent)

@@ -23,7 +23,7 @@
 
 (define instructions
   (make-parameter
-   "You are an assistant working with the user in their editor. Answer briefly and plainly. Use the tools to look at files instead of guessing. When a tool returns an error, correct the call or say what went wrong."))
+   "You are an assistant working with the user in their editor. Answer briefly and plainly. Use the tools to look at files instead of guessing. When a tool returns an error, correct the call or say what went wrong. An edit you propose waits for the user's answer; say that you proposed it, not that it is done."))
 
 (define (build-context messages)
   "The request for MESSAGES: (instructions tools messages)."
@@ -39,8 +39,10 @@
 (define* (editor-context->text editor #:key (folder (getcwd)))
   "The context that goes with a new user message: the time, the folder,
 and from EDITOR (Hubert's editor-context, or '()) the file, the cursor,
-the selection and the open buffers."
-  (let* ((file (let ((f (entry editor 'file))) (and f (string? (car f)) (car f))))
+the selection, the open buffers, and notes on what happened meanwhile
+(answers to proposed edits)."
+  (let* ((notes (entry editor 'notes))
+         (file (let ((f (entry editor 'file))) (and f (string? (car f)) (car f))))
          (name (let ((n (entry editor 'name))) (and n (car n))))
          (cursor (entry editor 'cursor))
          (selection (let ((s (entry editor 'selection))) (and s (car s))))
@@ -69,7 +71,11 @@ the selection and the open buffers."
                                         (string-length selection)))
                  selection)))
        (and buffers (pair? buffers)
-            (string-append "Open buffers: " (string-join buffers ", ")))))
+            (string-append "Open buffers: " (string-join buffers ", ")))
+       (and notes (pair? notes)
+            (string-append "Since your last answer:\n"
+                           (string-join (map (lambda (n) (string-append "- " n)) notes)
+                                        "\n")))))
      "\n")))
 
 (define* (message-context #:key (folder (getcwd)))
