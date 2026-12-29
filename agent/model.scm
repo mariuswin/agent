@@ -16,15 +16,16 @@
   #:use-module (srfi srfi-9)
   #:export (make-openai-model
             make-chat-completions-model
-            model? model-name
-            &model-error model-error? model-error-message
+            model? model-name model-full-name
+            &model-error model-error? model-error-message make-model-error
             retry-delays
             ask-model))
 
 (define-record-type <model>
-  (%make-model name complete)
+  (%make-model name full-name complete)
   model?
-  (name model-name)
+  (name model-name)                     ; the provider's name for it
+  (full-name model-full-name)           ; "provider/model"
   (complete model-complete))            ; (request on-text) -> reply
 
 (define-exception-type &model-error &error
@@ -91,9 +92,10 @@ Other errors raise &model-error."
 
 (define* (make-openai-model #:key name key
                             (base-url "https://api.openai.com/v1")
-                            (idle-timeout 60))
+                            (idle-timeout 60)
+                            (full-name (string-append "openai/" name)))
   (%make-model
-   name
+   name full-name
    (lambda (request on-text)
      (openai-complete name key base-url idle-timeout request on-text))))
 
@@ -216,11 +218,12 @@ Other errors raise &model-error."
 
 (define* (make-chat-completions-model #:key name key base-url
                                       (extra '())
-                                      (idle-timeout 60))
+                                      (idle-timeout 60)
+                                      (full-name name))
   "A model behind an OpenAI-compatible Chat Completions API. EXTRA is an
 alist of further request fields for this provider."
   (%make-model
-   name
+   name full-name
    (lambda (request on-text)
      (chat-complete name key base-url extra idle-timeout request on-text))))
 
@@ -328,4 +331,7 @@ alist of further request fields for this provider."
                       (sort calls (lambda (a b) (< (car a) (car b))))))
        (usage . ((input . ,(or (json-ref usage "prompt_tokens") 0))
                  (cached . ,(or (json-ref usage "prompt_tokens_details" "cached_tokens") 0))
-                 (output . ,(or (json-ref usage "completion_tokens") 0))))))))
+                 (output . ,(or (json-ref usage "completion_tokens") 0))
+                 ;; OpenRouter says what the request cost.
+                 ,@(let ((cost (json-ref usage "cost")))
+                     (if (number? cost) `((cost . ,cost)) '()))))))))

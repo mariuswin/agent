@@ -11,22 +11,23 @@
 ;;; agent/serve.scm).
 ;;;
 ;;; The chat is the current chat of this folder's notebook under ~/chats
-;;; unless --chat names a file. Settings come from the environment:
-;;; AGENT_PROVIDER (openai, the default; redpill; zai), AGENT_MODEL,
-;;; AGENT_BASE_URL, AGENT_CHATS. The provider's key comes from its variable
-;;; (OPENAI_API_KEY, REDPILL_API_KEY, ZAI_API_KEY) or else from the Secret
-;;; Service (KeePassXC), where Pi keeps it: service=pi, provider=NAME. It is
-;;; read when the harness starts and never written anywhere.
+;;; unless --chat names a file. The model is the one the notebook's brief
+;;; names (#+MODEL:), else AGENT_MODEL ("provider/model", see
+;;; agent/providers.scm), else AGENT_PROVIDER's default. Other settings:
+;;; AGENT_BASE_URL, AGENT_CHATS, AGENT_PRIVATE, AGENT_TRUSTED_MODEL,
+;;; AGENT_MONTHLY_LIMIT, AGENT_PRICES. A provider's key comes from passage
+;;; (~/pass/api/PROVIDER.age), its variable (OPENAI_API_KEY, ...) or the
+;;; Secret Service (KeePassXC: service=pi, provider=NAME). It is read the
+;;; first time it is needed and never written anywhere.
 
 (eval-when (expand load eval)
   (let ((root (dirname (dirname (canonicalize-path (car (command-line)))))))
     (set! %load-path (cons root %load-path))))
 
 (use-modules (agent loop) (agent model) (agent store) (agent context) (agent serve)
+             (agent providers) (agent notebook) (agent costs)
              (ice-9 rdelim) (ice-9 match) (ice-9 format) (ice-9 popen)
              (ice-9 textual-ports))
-
-(define default-model "gpt-5.2")
 
 (define (usage)
   (display "usage: agent [--chat FILE] [QUESTION ...]\n" (current-error-port))
@@ -66,55 +67,24 @@
                     (cons key args))))
       #f)))
 
-;; provider: (key variable, default model, base URL, adapter)
-(define providers
-  `((openai "OPENAI_API_KEY" ,default-model "https://api.openai.com/v1" responses)
-    (redpill "REDPILL_API_KEY" "phala/deepseek-flash-uncensored-latest"
-             "https://api.redpill.ai/v1" chat)
-    (zai "ZAI_API_KEY" "glm-5.1" "https://api.z.ai/api/paas/v4" chat)))
+(define* (chat-here #:key file)
+  (let* ((notebook (if file (dirname file) (notebook-folder (getcwd))))
+         (model (model-for-name (notebook-model-name notebook))))
+    (if file
+        (let ((chat (open-chat model #:file file))) (start-chat! chat) chat)
+        (open-notebook-chat model #:on-retry show-retry))))
 
-(define (provider)
-  (let* ((name (string->symbol (or (getenv "AGENT_PROVIDER") "openai")))
-         (p (assq name providers)))
-    (unless p
-      (format (current-error-port) "unknown AGENT_PROVIDER ~a (one of ~{~a~^, ~})~%"
-              name (map car providers))
-      (exit 2))
-    p))
+(define (add-question! chat text)
+  (let ((inbox (take-inbox! (chat-notebook chat))))
+    (add-user-message! chat text
+                       #:context (if inbox
+                                     (string-append (message-context) "\n" inbox)
+                                     (message-context)))))
 
-(define (secret-service-key name)
-  "The key Pi keeps for provider NAME in the Secret Service (KeePassXC):
-the item with service=pi and provider=NAME, or #f."
-  (false-if-exception
-   (let* ((port (open-pipe* OPEN_READ "secret-tool" "lookup" "service" "pi"
-                            "provider" (symbol->string name)))
-          (key (string-trim-both (get-string-all port)))
-          (status (close-pipe port)))
-     (and (zero? (status:exit-val status))
-          (not (string-null? key))
-          key))))
-
-(define (provider-key)
-  "The provider's key: its environment variable, else the Secret Service."
-  (match (provider)
-    ((name var . _)
-     (let ((env (getenv var)))
-       (if (and env (not (string-null? env)))
-           env
-           (secret-service-key name))))))
-
-(define (make-model key)
-  (match (provider)
-    ((name var model url adapter)
-     (let ((model (or (getenv "AGENT_MODEL") model))
-           (url (or (getenv "AGENT_BASE_URL") url)))
-       (if (eq? adapter 'responses)
-           (make-openai-model #:name model #:key key #:base-url url)
-           (make-chat-completions-model
-            #:name model #:key key #:base-url url
-            #:extra (if (eq? name 'redpill)
-                        '((stream_options . ((include_usage . #t))))
-                        '())))))))
+(define (commit! chat text)
+  (commit-chats! (string-append (notebook-name (chat-notebook chat)) ": "
+                                (let ((l (car (string-split text #\newline))))
+                                  (if (> (string-length l) 60) (substring l 0 60) l)))))
 
 (define (main args)
   (let loop ((args (cdr args)) (file #f) (serve? #f))
@@ -123,32 +93,35 @@ the item with service=pi and provider=NAME, or #f."
       (("--serve" . rest) (loop rest file #t))
       (((? (lambda (a) (string-prefix? "-" a)))) (usage))
       (words
-       (let* ((var (cadr (provider)))
-              (key (provider-key)))
-         (unless key
-           (let ((msg (format #f "no key: set ~a, or keep one in KeePassXC with service=pi provider=~a"
-                              var (car (provider)))))
-             (format (current-error-port) "~a~%" msg)
-             (when serve? (write `(error ,msg)) (newline))
-             (exit 2)))
-         (let* ((model (make-model key))
-                (chat (open-chat model #:file (and file (canonicalize-path* file)))))
-           (cond
-            (serve? (serve model) (exit 0))
-            ((pair? words)
-             (add-user-message! chat (string-join words " "))
-             (exit (if (turn chat) 0 1)))
-            (else
-             (when (pair? (chat-messages chat)) (turn chat))
-             (let repl ()
-               (display "> ")
-               (force-output)
-               (let ((line (read-line)))
-                 (unless (eof-object? line)
-                   (unless (string-null? (string-trim-both line))
-                     (add-user-message! chat line)
-                     (turn chat))
-                   (repl))))))))))))
+       (if serve?
+           (begin (serve) (exit 0))
+           (let ((chat (catch #t
+                         (lambda () (chat-here #:file (and file (canonicalize-path* file))))
+                         (lambda (key . args)
+                           (format (current-error-port) "~a~%"
+                                   (if (and (pair? args) (model-error? (car args)))
+                                       (model-error-message (car args))
+                                       (cons key args)))
+                           (exit 2)))))
+             (cond
+              ((pair? words)
+               (let ((text (string-join words " ")))
+                 (add-question! chat text)
+                 (let ((ok (turn chat)))
+                   (commit! chat text)
+                   (exit (if ok 0 1)))))
+              (else
+               (when (pair? (pending-calls (chat-messages chat))) (turn chat))
+               (let repl ()
+                 (display "> ")
+                 (force-output)
+                 (let ((line (read-line)))
+                   (unless (eof-object? line)
+                     (unless (string-null? (string-trim-both line))
+                       (add-question! chat line)
+                       (turn chat)
+                       (commit! chat line))
+                     (repl))))))))))))
 
 (define (canonicalize-path* file)
   (if (absolute-file-name? file) file (string-append (getcwd) "/" file)))

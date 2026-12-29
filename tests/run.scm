@@ -1,6 +1,8 @@
 ;;; The harness's tests: guile -L . tests/run.scm  (or make check)
 
 (use-modules (srfi srfi-64)
+             (ice-9 ftw)
+             (ice-9 textual-ports)
              (ice-9 popen)
              (srfi srfi-1)
              (ice-9 match)
@@ -11,6 +13,9 @@
              (agent context)
              (agent model)
              (agent loop)
+             (agent notebook)
+             (agent providers)
+             (agent costs)
              (tests mock))
 
 (define tmp
@@ -25,6 +30,22 @@
 (mkdir-p (string-append tmp "/home/pass"))
 (call-with-output-file (string-append tmp "/home/pass/bank")
   (lambda (p) (display "secret-password" p)))
+
+;; Stand-ins for passage and secret-tool, so no test reaches a real key.
+(define fake-bin (string-append tmp "/bin"))
+(mkdir-p fake-bin)
+(define (fake-program name script)
+  (let ((file (string-append fake-bin "/" name)))
+    (call-with-output-file file (lambda (p) (display script p)))
+    (chmod file #o755)))
+(fake-program "secret-tool" "#!/bin/sh\nexit 1\n")
+(fake-program "passage" "#!/bin/sh\n[ \"$1\" = show ] && [ -f \"$PASSAGE_DIR/$2.age\" ] && echo key-from-passage-for-$2 && exit 0\nexit 1\n")
+(setenv "PATH" (string-append fake-bin ":" (getenv "PATH")))
+(for-each (lambda (v) (setenv v "Test")) '("GIT_AUTHOR_NAME" "GIT_COMMITTER_NAME"))
+(for-each (lambda (v) (setenv v "test@example.org")) '("GIT_AUTHOR_EMAIL" "GIT_COMMITTER_EMAIL"))
+(for-each unsetenv '("OPENAI_API_KEY" "OPENROUTER_API_KEY" "ZAI_API_KEY" "REDPILL_API_KEY"
+                     "AGENT_PROVIDER" "AGENT_MODEL" "AGENT_BASE_URL" "AGENT_PRIVATE"
+                     "AGENT_MONTHLY_LIMIT" "PASSAGE_DIR"))
 
 (define (write-file name text)
   (let ((file (string-append tmp "/" name)))
@@ -381,7 +402,8 @@
                 ((done error) (test-equal "the turn ends" '(done) e))
                 (else (loop (cons e events))))))
           (let ((first-request (first (requests))))
-            (test-equal "Hubert's tools are offered, in order" '("eval-scheme" "read-file")
+            (test-equal "Hubert's tools are offered, in order, then the notebook's"
+              '("eval-scheme" "read-file" "edit-notebook" "leave-note")
               (map (lambda (t) (assoc-ref t "name")) (vector->list (assoc-ref first-request "tools"))))
             (test-equal "with string parameters" #("code")
               (assoc-ref (assoc-ref (vector-ref (assoc-ref first-request "tools") 0) "parameters")
@@ -441,6 +463,253 @@
   (test-assert "go with the next message"
     (string-contains (editor-context->text '((notes "The user accepted your edit in a.txt.")))
                      "Since your last answer:\n- The user accepted your edit in a.txt.")))
+
+;;; Notebooks and briefs
+
+(define home (getenv "HOME"))
+(define chats (getenv "AGENT_CHATS"))
+
+(define (home-path p) (string-append home "/" p))
+(define (chats-path p) (string-append chats "/" p))
+
+(define (git-repo! dir)
+  (mkdir-p dir)
+  (system* "git" "init" "-q" dir))
+
+(git-repo! (home-path "code/alpha"))
+(git-repo! (home-path "code/beta"))
+(mkdir-p (home-path "code/alpha/src"))
+(mkdir-p (home-path "papers/thesis/figures"))
+(mkdir-p (home-path "health/2026"))
+
+(test-group "which notebook"
+  (test-equal "a project's notebook" (chats-path "code/alpha")
+    (notebook-folder (home-path "code/alpha/src")))
+  (test-equal "a folder without git: the home notebook" chats
+    (notebook-folder (home-path "papers/thesis/figures")))
+  (write-file "home/chats/papers/thesis/brief.org" "#+TITLE: Thesis\n")
+  (test-equal "unless its mirror has a brief" (chats-path "papers/thesis")
+    (notebook-folder (home-path "papers/thesis/figures")))
+  (parameterize ((private-folders (list (home-path "health"))))
+    (test-equal "a private folder is a notebook of its own" (chats-path "health")
+      (notebook-folder (home-path "health/2026")))
+    (test-assert "and private" (notebook-private? (chats-path "health"))))
+  (test-equal "a folder inside ~/chats: the notebook it is in" (chats-path "papers/thesis")
+    (notebook-folder (chats-path "papers/thesis")))
+  (test-equal "back to the project" (home-path "code/alpha")
+    (notebook-project (chats-path "code/alpha"))))
+
+(write-file "home/chats/code/alpha/brief.org"
+            "#+TITLE: Alpha\n#+RELATED: beta, thesis, health\n* Goal\nMove the picker to Guile.\n* State\nFiltering works.\n")
+(write-file "home/chats/code/alpha/tasks.org"
+            "#+TODO: TODO NEXT WAITING | DONE CANCELLED\n* TODO Fix the preview\n* DONE Filtering\n* NEXT Run the picker tests\n")
+(write-file "home/chats/code/beta/brief.org"
+            "#+TITLE: Beta\n#+MODEL: zai/glm-5.1\n* Goal\nA library for alpha.\nMore.\n")
+(write-file "home/chats/health/brief.org" "#+TITLE: Health\n* Goal\nSecret test phrase.\n")
+
+(test-group "the brief"
+  (test-equal "related" '("beta" "thesis" "health") (brief-related (chats-path "code/alpha")))
+  (test-equal "open tasks" '("TODO Fix the preview" "NEXT Run the picker tests")
+    (open-tasks (chats-path "code/alpha")))
+  (parameterize ((private-folders (list (home-path "health"))))
+    (let ((snap (brief-snapshot (chats-path "code/alpha"))))
+      (test-assert "the snapshot has the brief" (string-contains snap "Move the picker to Guile."))
+      (test-assert "the open tasks" (string-contains snap "- NEXT Run the picker tests"))
+      (test-assert "not the done ones" (not (string-contains snap "Filtering\n- ")))
+      (test-assert "the first lines of related briefs" (string-contains snap "beta (")
+                   )
+      (test-assert "with their text" (string-contains snap "A library for alpha."))
+      (test-assert "a private project by name only"
+        (and (string-contains snap "health (") (not (string-contains snap "Secret test phrase")))))
+    (test-assert "a private chat sees it"
+      (string-contains (brief-snapshot (chats-path "code/alpha") #:private? #t) "Secret test phrase")))
+  (test-assert "no brief yet: the form to write one"
+    (string-contains (brief-snapshot (chats-path "code/gamma")) "#+RELATED:")))
+
+(test-group "edit-notebook"
+  (parameterize ((current-notebook (chats-path "code/alpha")))
+    (test-equal "changes the brief" '(ok . "Changed brief.org.")
+      (call-tool "edit-notebook" (scm->json-string '((file . "brief.org") (old . "Filtering works.")
+                                                     (new . "Filtering and the preview work.")))))
+    (test-assert "in the file" (string-contains (brief-text (chats-path "code/alpha")) "the preview work"))
+    (let ((r (call-tool "edit-notebook" (scm->json-string '((file . "brief.org") (old . "Filtering works.")
+                                                            (new . "x"))))))
+      (test-equal "old text that is gone is an error" 'error (car r))
+      (test-assert "which shows the text as it is" (string-contains (cdr r) "the preview work")))
+    (test-equal "one page at most" 'error
+      (car (call-tool "edit-notebook"
+                      (scm->json-string `((file . "brief.org") (old . "* Goal")
+                                          (new . ,(string-join (make-list 80 "* Goal") "\n")))))))
+    (test-equal "only brief.org and tasks.org" 'error
+      (car (call-tool "edit-notebook" (scm->json-string '((file . "../x") (old . "") (new . "y"))))))
+    (test-equal "adds a task" '(ok . "Changed tasks.org.")
+      (call-tool "edit-notebook" (scm->json-string '((file . "tasks.org") (old . "* DONE Filtering\n")
+                                                     (new . "* DONE Filtering\n* TODO Write docs\n")))))
+    (test-equal "it is open" "TODO Write docs" (cadr (open-tasks (chats-path "code/alpha"))))))
+
+(test-group "the inbox"
+  (let ((beta (chats-path "code/beta")) (alpha (chats-path "code/alpha")))
+    (parameterize ((current-notebook alpha))
+      (let ((r (call-tool "leave-note" (scm->json-string '((project . "beta")
+                                                            (text . "The API changed\nCall open-chat with #:folder."))))))
+        (test-equal "leave a note by name" 'ok (car r))
+        (test-assert "it says where" (string-contains (cdr r) (chats-path "code/beta/inbox.org"))))
+      (test-equal "not to the same notebook" 'error
+        (car (call-tool "leave-note" (scm->json-string '((project . "alpha") (text . "x"))))))
+      (test-equal "an unknown project is an error" 'error
+        (car (call-tool "leave-note" (scm->json-string '((project . "nowhere") (text . "x")))))))
+    (test-equal "it is unread" '(("The API changed" "Call open-chat with #:folder.")) (inbox-new beta))
+    (let ((text (take-inbox! beta)))
+      (test-assert "taken for the next message" (string-contains text "- The API changed\n  Call open-chat"))
+      (test-assert "marked done" (string-contains (read-text (string-append beta "/inbox.org")) "* DONE The API changed"))
+      (test-assert "with where it came from" (string-contains (read-text (string-append beta "/inbox.org")) ":FROM:     alpha")))
+    (test-equal "read once" #f (take-inbox! beta))
+    (call-with-output-file (string-append beta "/inbox.org")
+      (lambda (p) (display "* TODO From you\nA note by hand.\n" p))
+      #:encoding "UTF-8")
+    (test-equal "a note you wrote" '(("From you" "A note by hand.")) (inbox-new beta))
+    (take-inbox! beta)
+    (parameterize ((private-folders (list (home-path "health"))))
+      (test-equal "a private chat leaves no note outside" 'error
+        (car (parameterize ((current-notebook (chats-path "health")))
+               (call-tool "leave-note" (scm->json-string '((project . "beta") (text . "Secret"))))))))))
+
+(test-group "is the brief out of date"
+  (let ((call (lambda (name args) (make-message 'assistant `((calls ((id . "c") (name . ,name) (args . ,args))))))))
+    (test-equal "nothing done" #f (brief-stale? (list (make-message 'user '((text . "hi"))))))
+    (test-equal "work done" #t (brief-stale? (list (call "read-file" "{}"))))
+    (test-equal "the brief changed after" #f
+      (brief-stale? (list (call "read-file" "{}") (call "edit-notebook" "{\"file\":\"brief.org\"}"))))))
+
+(test-group "the model of a notebook"
+  (test-equal "by name" '(zai . "glm-5.1") (parse-model-name "zai/glm-5.1"))
+  (test-equal "the provider alone" '(ollama . "qwen3") (parse-model-name "ollama"))
+  (test-equal "OpenRouter's models have slashes" '(openrouter . "qwen/qwen3-coder")
+    (parse-model-name "openrouter/qwen/qwen3-coder"))
+  (test-equal "no provider: the default" "openai/gpt-5.2" (normalize-model-name "gpt-5.2"))
+  (test-equal "from the brief" "zai/glm-5.1" (notebook-model-name (chats-path "code/beta")))
+  (test-equal "else the default" "openai/gpt-5.2" (notebook-model-name (chats-path "code/alpha")))
+  (parameterize ((private-folders (list (home-path "health"))))
+    (write-file "home/chats/health/brief.org" "#+TITLE: Health\n#+MODEL: openai/gpt-5.2\n")
+    (test-equal "a private folder: the trusted model only" (trusted-model-name)
+      (notebook-model-name (chats-path "health"))))
+  (set-brief-model! (chats-path "code/alpha") "ollama/qwen3")
+  (test-equal "set on the brief" "ollama/qwen3" (brief-model (chats-path "code/alpha")))
+  (test-assert "the rest stays" (string-contains (brief-text (chats-path "code/alpha")) "#+RELATED: beta"))
+  (set-brief-model! (chats-path "code/alpha") "openai/gpt-5.2")
+  (test-equal "and changed" "openai/gpt-5.2" (brief-model (chats-path "code/alpha"))))
+
+(test-group "keys"
+  (test-equal "a local server needs none" 'none (provider-key 'ollama))
+  (test-equal "none anywhere" #f (provider-key 'zai))
+  (setenv "ZAI_API_KEY" "key-from-env")
+  (test-equal "from the environment" "key-from-env" (provider-key 'zai))
+  (write-file "home/pass/api/openrouter.age" "encrypted")
+  (setenv "OPENROUTER_API_KEY" "key-from-env")
+  (test-equal "passage comes first" "key-from-passage-for-api/openrouter" (provider-key 'openrouter))
+  (unsetenv "ZAI_API_KEY")
+  (unsetenv "OPENROUTER_API_KEY")
+  (test-assert "no key: the model cannot be made"
+    (catch #t (lambda () (model-for-name "redpill") #f)
+      (lambda (key . args) (and (pair? args) (model-error? (car args))
+                                (string-contains (model-error-message (car args)) "pass/api/redpill.age"))))))
+
+(test-group "costs"
+  (set-prices! '(("openai/test-model" 2 1/5 10)))
+  (test-equal "from the price" 2.1e-4
+    (chat-cost "openai/test-model" '((input . 100) (cached . 50) (output . 10))))
+  (test-equal "OpenRouter's own" 0.5 (chat-cost "openrouter/x" '((input . 1) (cost . 0.5))))
+  (test-equal "local is free" 0.0 (chat-cost "ollama/qwen3" '((input . 100) (output . 10))))
+  (test-equal "unknown" #f (chat-cost "zai/glm-5.1" '((input . 100))))
+  (parameterize ((retry-delays '(0 0 0)))
+    (with-mock (list (text-reply "Done."))
+      (lambda (url requests)
+        (let* ((before (car (month-total)))
+               (chat (open-chat (model-for url) #:file (fresh-chat-file))))
+          (add-user-message! chat "Hi")
+          (run-turn chat)
+          (test-equal "the reply knows its cost" 3.0e-4
+            (message-ref (last (chat-messages chat)) 'cost))
+          (test-equal "the chat's cost" 3.0e-4 (messages-cost (chat-messages chat)))
+          (test-assert "the month counts it" (> (car (month-total)) before))
+          (parameterize ((monthly-limit (car (month-total))))
+            (add-user-message! chat "Again")
+            (test-assert "the monthly limit stops the next request"
+              (catch #t (lambda () (run-turn chat) #f)
+                (lambda (key . args) (and (pair? args) (model-error? (car args))
+                                          (string-contains (model-error-message (car args)) "monthly limit")))))
+            (test-equal "nothing more was sent" 1 (length (requests)))))))))
+
+(test-group "a chat starts from the brief"
+  (parameterize ((retry-delays '(0 0 0)))
+    (with-mock (list (text-reply "Hello."))
+      (lambda (url requests)
+        (let ((chat (open-notebook-chat (model-for url) #:folder (home-path "code/alpha/src"))))
+          (test-equal "the notebook's chat" (chats-path "code/alpha/current.scm") (chat-file chat))
+          (test-equal "its first message is the brief" '(brief) (roles chat))
+          (add-user-message! chat "Where were we?")
+          (run-turn chat)
+          (let ((instructions (assoc-ref (first (requests)) "instructions")))
+            (test-assert "the brief follows the instructions"
+              (string-contains instructions "The brief (brief.org):\n#+TITLE: Alpha"))
+            (test-assert "the related briefs too" (string-contains instructions "A library for alpha.")))
+          (test-equal "not as a message" 1 (length (input-items (first (requests))))))))))
+
+(test-group "archiving a long chat"
+  (parameterize ((retry-delays '(0 0 0))
+                 (chat-max-tokens 50))
+    (let ((file (chats-path "code/beta/current.scm")))
+      (append-message! file (make-message 'brief '((text . "Old brief."))))
+      (append-message! file (make-message 'user '((text . "Fix the tests."))))
+      (append-message! file (make-message 'assistant
+                                          '((text . "") (calls ((id . "r1") (name . "read_file") (args . "{}"))))))
+      (append-message! file (make-message 'tool '((id . "r1") (name . "read_file") (output . "x"))))
+      (append-message! file (make-message 'assistant '((text . "Fixed.") (usage (input . 100) (output . 10)))))
+      (with-mock (list (call-reply "edit-notebook"
+                                   '((file . "brief.org") (old . "A library for alpha.")
+                                     (new . "A library for alpha; its tests pass.")))
+                       (text-reply "Updated."))
+        (lambda (url requests)
+          (let ((chat (open-notebook-chat (model-for url) #:folder (home-path "code/beta"))))
+            (test-equal "the brief was brought up to date first"
+              '("edit-notebook")
+              (map (lambda (t) (assoc-ref t "name")) (vector->list (assoc-ref (first (requests)) "tools"))))
+            (test-assert "in the file" (string-contains (brief-text (chats-path "code/beta")) "its tests pass"))
+            (test-assert "the old chat is in old/"
+              (= 1 (length (filter (lambda (f) (string-suffix? ".scm" f))
+                                   (or (scandir (chats-path "code/beta/old")) '())))))
+            (test-equal "the new one: the new brief and the last messages" '(brief user assistant)
+              (roles chat))
+            (test-assert "with the brief as it is now"
+              (string-contains (message-ref (car (chat-messages chat)) 'text) "its tests pass"))))))))
+
+(test-group "history"
+  (commit-chats! "test: first")
+  (test-assert "~/chats is a git repository" (file-exists? (chats-path ".git")))
+  (let* ((port (open-pipe* OPEN_READ "git" "-C" chats "log" "--oneline"))
+         (log (get-string-all port)))
+    (close-pipe port)
+    (test-assert "with a commit" (string-contains log "test: first"))))
+
+(test-group "serve: model, status and notebook"
+  (let ((port (open-pipe* OPEN_BOTH "guile" "--no-auto-compile" "-L" (getcwd)
+                          "-e" "main" "-s" "bin/agent" "--serve"))
+        (folder (home-path "code/beta")))
+    (define (send d) (write d port) (newline port) (force-output port))
+    (define (next) (call-with-input-string (read-line port) read))
+    (send `(status (editor (folder ,folder))))
+    (let ((e (next)))
+      (test-equal "the status of the folder's notebook" 'status (car e))
+      (test-equal "its model" "zai/glm-5.1" (assq-ref (cdr e) 'model)))
+    (send `(model "ollama/qwen3" (editor (folder ,folder))))
+    (test-equal "the model is set" 'note (car (next)))
+    (test-equal "and shows" "ollama/qwen3" (assq-ref (cdr (next)) 'model))
+    (test-equal "on the brief" "ollama/qwen3" (brief-model (chats-path "code/beta")))
+    (send `(model "nosuch/provider/x" (editor (folder ,folder))))
+    (test-equal "an unknown provider is an error" 'error (car (next)))
+    (send `(notebook (editor (folder ,folder))))
+    (test-equal "the notebook" `(notebook ,(chats-path "code/beta")) (next))
+    (close-port port)))
 
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "agent")

@@ -9,8 +9,11 @@
 ;;;   (answer ID #t)                        (call ID NAME ARGS) run it, Hubert
 ;;;   (result ID ok|error TEXT)             (retry N SECONDS REASON)
 ;;;   (stop)                                (confirm ID QUESTION)
-;;;                                         (queued)  (done)  (stopped)
-;;;                                         (error MESSAGE)
+;;;   (model NAME (editor . CTX))           (queued)  (done)  (stopped)
+;;;   (status (editor . CTX))               (error MESSAGE)  (note MESSAGE)
+;;;   (notebook (editor . CTX))             (status (model . NAME) (tokens . N)
+;;;                                           (cost . $) (month . $) ...)
+;;;                                         (notebook PATH)
 ;;;
 ;;; CTX is Hubert's (editor-context). TOOLS is Hubert's (ai-tools), a list
 ;;; of (name doc (param ...)): with it the tools are Hubert's commands, and
@@ -20,6 +23,11 @@
 ;;; answer streaming in is cut off, a call waiting for Hubert gets an error,
 ;;; and messages sent meanwhile go into the chat without a new turn. The
 ;;; harness ends when stdin closes.
+;;;
+;;; The chat is the current chat of the notebook of the folder in CTX,
+;;; on the model its brief names. (model ...) writes a model on the brief,
+;;; (status ...) asks for the status line's numbers, (notebook ...) for
+;;; the notebook's folder. After each turn ~/chats is committed.
 
 (define-module (agent serve)
   #:use-module (agent loop)
@@ -27,11 +35,14 @@
   #:use-module (agent context)
   #:use-module (agent store)
   #:use-module (agent tools)
+  #:use-module (agent notebook)
+  #:use-module (agent providers)
+  #:use-module (agent costs)
   #:use-module (ice-9 match)
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 threads)
   #:use-module (srfi srfi-1)
-  #:export (serve))
+  #:export (serve set-running-jobs! emit))
 
 (define out-lock (make-mutex))
 
@@ -112,21 +123,88 @@
   (let ((entry (assq key alist)))
     (and entry (pair? (cdr entry)) (cadr entry))))
 
-(define chats (make-hash-table))        ; chat file -> chat
+(define models (make-hash-table))       ; full name -> model
 
-(define (chat-for model folder)
-  (let* ((file (string-append (notebook-folder folder) "/current.scm"))
-         (chat (or (hash-ref chats file)
-                   (open-chat model #:file file))))
-    (hash-set! chats file chat)
-    chat))
+(define (model-named name)
+  (or (hash-ref models name)
+      (let ((m (model-for-name name)))
+        (hash-set! models name m)
+        m)))
+
+(define (chat-for folder)
+  ;; Read again on every question: you may have edited or moved the file.
+  (let* ((notebook (notebook-folder folder))
+         (model (model-named (notebook-model-name notebook))))
+    (open-notebook-chat model #:folder folder
+                        #:on-retry (lambda (attempt delay reason)
+                                     (emit 'retry attempt delay reason)))))
 
 (define (add-message! chat text editor)
-  (add-user-message! chat text
-                     #:context (editor-context->text editor
-                                                     #:folder (editor-folder editor))))
+  (let ((context (editor-context->text editor #:folder (editor-folder editor)))
+        (inbox (take-inbox! (chat-notebook chat))))
+    (add-user-message! chat text
+                       #:context (if inbox (string-append context "\n" inbox) context))))
 
-(define (run-turns! chat)
+(define (status-of notebook messages)
+  `(status (model . ,(notebook-model-name notebook))
+           (notebook . ,notebook)
+           (private . ,(notebook-private? notebook))
+           (tokens . ,(chat-tokens* messages))
+           (cost . ,(messages-cost messages))
+           (cost-known . ,(messages-cost-known? messages))
+           (month . ,(car (month-total)))
+           (limit . ,(monthly-limit))
+           (jobs . ,(running-jobs))))
+
+(define (chat-tokens* messages)
+  (let ((last (find (lambda (m) (and (eq? (car m) 'assistant) (assq-ref (cdr m) 'usage)))
+                    (reverse messages))))
+    (if last
+        (let ((u (assq-ref (cdr last) 'usage)))
+          (+ (or (assq-ref u 'input) 0) (or (assq-ref u 'output) 0)))
+        0)))
+
+(define (emit-status! notebook)
+  (apply emit (status-of notebook (load-messages (string-append notebook "/current.scm")))))
+
+;; Running jobs, counted by (agent jobs) through this procedure.
+(define running-jobs (lambda () 0))
+(define (set-running-jobs! proc) (set! running-jobs proc))
+
+;;; Briefs when you leave a folder
+
+(define last-chat #f)                   ; the chat of the last question
+(define brief-threads (make-hash-table)) ; chat file -> thread updating its brief
+
+(define (wait-for-brief! chat)
+  (let ((t (hash-ref brief-threads (chat-file chat))))
+    (when t
+      (join-thread t)
+      (hash-remove! brief-threads (chat-file chat)))))
+
+(define (left-folder! chat)
+  ;; You asked in another notebook: bring the last one's brief up to date
+  ;; on the side, if work was done there since it last changed.
+  (let ((old last-chat))
+    (set! last-chat chat)
+    (when (and old (not (string=? (chat-file old) (chat-file chat))))
+      (hash-set! brief-threads (chat-file old)
+                 (call-with-new-thread
+                  (lambda ()
+                    (catch #t
+                      (lambda ()
+                        (let ((old (open-chat (chat-model old) #:file (chat-file old))))
+                          (when (update-brief! old "The user left this folder")
+                            (commit-chats! (string-append (notebook-name (chat-notebook old))
+                                                          ": brief")))))
+                      (lambda (key . args)
+                        (format (current-error-port) "agent: updating the brief: ~a ~s~%" key args)))))))))
+
+(define (summary text)
+  (let ((line (car (string-split (string-trim-both text) #\newline))))
+    (if (> (string-length line) 60) (string-append (substring line 0 57) "...") line)))
+
+(define (run-turns! chat first-text)
   ;; Runs turns until no message is waiting.
   (let loop ()
     (let* ((event
@@ -164,13 +242,30 @@
                    (if (null? queue)
                        (begin (set! running? #f) #f)
                        #t))))
+      (emit-status! (chat-notebook chat))
       (apply emit event)
+      (commit-chats! (string-append (notebook-name (chat-notebook chat)) ": " (summary first-text)))
       (when more
         (for-each (match-lambda ((text . editor) (add-message! chat text editor)))
                   (take-queue!))
         (loop)))))
 
-(define (handle-ask! model fields)
+(define (start-turn! text editor)
+  (catch #t
+    (lambda ()
+      (let ((chat (chat-for (editor-folder editor))))
+        (wait-for-brief! chat)
+        (left-folder! chat)
+        (with-mutex answer-lock (set! stop-requested? #f))
+        (add-message! chat text editor)
+        (call-with-new-thread (lambda () (run-turns! chat text)))))
+    (lambda (key . args)
+      (with-mutex queue-lock (set! running? #f))
+      (emit 'error (if (and (pair? args) (model-error? (car args)))
+                       (model-error-message (car args))
+                       (format #f "~a ~s" key args))))))
+
+(define (handle-ask! fields)
   (let ((text (or (assq-ref fields 'text) ""))
         (editor (or (assq-ref fields 'editor) '()))
         (tools (assq-ref fields 'tools)))
@@ -182,21 +277,54 @@
                         (begin (set! queue (cons (cons text editor) queue)) #f)
                         (begin (set! running? #t) #t)))))
       (if start?
-          (let ((chat (chat-for model (editor-folder editor))))
-            (with-mutex answer-lock (set! stop-requested? #f))
-            (add-message! chat text editor)
-            (call-with-new-thread (lambda () (run-turns! chat))))
+          (start-turn! text editor)
           (emit 'queued)))))
 
-(define (serve model)
+(define (handle-model! name fields)
+  ;; (model NAME (editor . CTX)): the model of the folder's notebook.
+  (let* ((editor (or (assq-ref fields 'editor) '()))
+         (notebook (notebook-folder (editor-folder editor)))
+         (full (normalize-model-name name)))
+    (cond
+     ((not full)
+      (emit 'error (format #f "unknown model ~a: write PROVIDER/MODEL, PROVIDER one of ~{~a~^, ~}"
+                           name (provider-names))))
+     ((and (notebook-private? notebook) (not (equal? full (trusted-model-name))))
+      (emit 'error (format #f "~a is private: its chats use only ~a" (notebook-project notebook)
+                           (trusted-model-name))))
+     (else
+      (set-brief-model! notebook full)
+      (commit-chats! (string-append (notebook-name notebook) ": model " full))
+      (emit 'note (format #f "~a uses ~a" (notebook-name notebook) full))
+      (emit-status! notebook)))))
+
+(define (handle-request! datum)
+  (match datum
+    (('ask . fields) (handle-ask! fields))
+    (('answer id value) (deliver-answer! id value))
+    (('result id status text) (deliver-answer! id (cons status text)))
+    (('stop) (request-stop!))
+    (('model name . fields) (handle-model! name fields))
+    (('status . fields)
+     (emit-status! (notebook-folder (editor-folder (or (assq-ref fields 'editor) '())))))
+    (('notebook . fields)
+     (let ((nb (notebook-folder (editor-folder (or (assq-ref fields 'editor) '())))))
+       (mkdir-p nb)
+       (emit 'notebook nb)))
+    (_ (emit 'error (format #f "unknown request: ~s" datum)))))
+
+(define (serve)
   "Read requests from stdin until it closes."
   (let loop ()
     (let ((line (read-line)))
       (unless (eof-object? line)
-        (match (false-if-exception (call-with-input-string line read))
-          (('ask . fields) (handle-ask! model fields))
-          (('answer id value) (deliver-answer! id value))
-          (('result id status text) (deliver-answer! id (cons status text)))
-          (('stop) (request-stop!))
-          (_ (emit 'error (format #f "unknown request: ~a" line))))
+        (let ((datum (false-if-exception (call-with-input-string line read))))
+          (if (pair? datum)
+              (catch #t
+                (lambda () (handle-request! datum))
+                (lambda (key . args)
+                  (emit 'error (if (and (pair? args) (model-error? (car args)))
+                                   (model-error-message (car args))
+                                   (format #f "~a ~s" key args)))))
+              (emit 'error (format #f "unknown request: ~a" line))))
         (loop)))))

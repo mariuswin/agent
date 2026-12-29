@@ -23,11 +23,21 @@
 
 (define instructions
   (make-parameter
-   "You are an assistant working with the user in their editor. Answer briefly and plainly. Use the tools to look at files instead of guessing. When a tool returns an error, correct the call or say what went wrong. An edit you propose waits for the user's answer; say that you proposed it, not that it is done."))
+   "You are an assistant working with the user in their editor. Answer briefly and plainly. Use the tools to look at files instead of guessing. When a tool returns an error, correct the call or say what went wrong. An edit you propose waits for the user's answer; say that you proposed it, not that it is done.
+
+Each folder has a notebook. Its brief.org is your memory for the folder: what matters now, one page at most. When a piece of work is finished, or something was decided, update the brief with edit-notebook (keep the user's wording, change only what is out of date, drop old items). tasks.org holds the folder's tasks; mark them done there when they are. leave-note tells another project's chat something it should know. For a detail the brief does not have, search the old chats in the notebook's old/ folder."))
 
 (define (build-context messages)
-  "The request for MESSAGES: (instructions tools messages)."
-  (list (instructions) (tool-schemas) messages))
+  "The request for MESSAGES: (instructions tools messages). The brief a
+chat started with (its first message) follows the instructions."
+  (let ((briefs (filter (lambda (m) (eq? (message-role m) 'brief)) messages)))
+    (list (if (null? briefs)
+              (instructions)
+              (string-append (instructions) "\n\n"
+                             (string-join (map (lambda (m) (message-ref m 'text)) briefs)
+                                          "\n\n")))
+          (tool-schemas)
+          (remove (lambda (m) (eq? (message-role m) 'brief)) messages))))
 
 (define (entry editor key)
   (let ((e (assq key editor)))
