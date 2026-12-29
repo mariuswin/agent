@@ -2,7 +2,7 @@
 ;;;
 ;;; Load it from ~/.config/hubert/init.scm:
 ;;;
-;;;   (load "/home/marius/Sync/Code/agent/hubert/agent.scm")
+;;;   (load "/home/marius/Sync/Code/schemer/hubert/agent.scm")
 ;;;   (bind! global-map "Alt+KeyA" 'agent-ask)
 ;;;
 ;;; It binds Ctrl+Enter: on the *agent* page it sends what you wrote,
@@ -19,7 +19,7 @@
 (define agent-root
   ;; The repository this file is in.
   (let ((f (current-filename)))
-    (if f (path-parent (path-parent f)) (string-append (home-directory) "/Sync/Code/agent"))))
+    (if f (path-parent (path-parent f)) (string-append (home-directory) "/Sync/Code/schemer"))))
 
 (define-option agent-provider 'openai
   "The model provider: openai (GPT), redpill (the TEE provider) or zai.

@@ -17,14 +17,14 @@
   ~/Sync/Code/hubert-agent agent`), run Hubert's tests, clippy and fmt
   there, and rebase on main before merging. Never force-push main.
 - Kinds and q are built as Scheme in Hubert; their design is in
-  ~/Sync/Code/machine/SPEC.md (with Guix and passwords).
+  ~/Sync/Code/schemium/SPEC.md (with Guix and passwords).
 - This machine is NixOS: `nix develop -c make check` runs the tests (Guile,
   guile-gnutls, guile-json come from flake.nix). Secrets: never print an
   API key. The harness reads provider keys itself from KeePassXC (Secret
   Service entries `service=pi provider=zai|redpill|openai`, the ones Pi
   uses); `app-secret` does not see those entries.
 - Don't invent requirements. Plain text files. Commit logically (never
-  commit secrets; the repository is public at github.com/mariuswin/agent).
+  commit secrets; the repository is public at github.com/mariuswin/schemer).
   Tests must pass before a commit.
 - Long commands go to the background with a log file. Never kill processes
   by name (pi runs inside the user's editor too); kill only PIDs you started.

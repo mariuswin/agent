@@ -20,7 +20,7 @@ with your unsaved text. It finds your notes and cannot find a password.
 In `~/.config/hubert/init.scm`:
 
 ```scheme
-(load "/home/marius/Sync/Code/agent/hubert/agent.scm")
+(load "/home/marius/Sync/Code/schemer/hubert/agent.scm")
 (set-option! 'agent-provider 'zai)      ; or 'redpill, 'openai
 (bind! global-map "Alt+KeyA" 'agent-ask)
 ```
