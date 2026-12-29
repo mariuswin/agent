@@ -314,18 +314,25 @@ was running continues from its saved chat when you ask again."
                          (if (> jobs 0) (format "jobs ~a" jobs) "")))
            " ")))))
 
-;; The numbers follow the folder you are in, while the harness runs.
+;; The numbers follow the folder you are in, while the harness runs: at
+;; once when what you look at changes (current-changed), and on the tick.
 (define agent-status-folder #f)
 
-(define (agent-refresh-status!)
+(define (agent-refresh-status! . path)
   (when agent-running?
-    (let ((dir (false-if-exception (project-root (current-directory*)))))
-      (unless (equal? dir agent-status-folder)
+    (let* ((p (and (pair? path) (string? (car path)) (car path)))
+           ;; A buffer without a file ("*agenda*") keeps the folder.
+           (dir (cond ((and p (> (string-length p) 0) (char=? (string-ref p 0) #\/))
+                       (false-if-exception
+                        (project-root (if (false-if-exception (file-is-directory? p)) p (path-parent p)))))
+                      (p #f)
+                      (else (false-if-exception (project-root (current-directory*)))))))
+      (when (and dir (not (equal? dir agent-status-folder)))
         (set! agent-status-folder dir)
-        (agent-send (list 'status (cons 'editor (editor-context))))))))
+        (agent-send (list 'status (cons 'editor (list (list 'folder dir)))))))))
 
-(add-hook! 'tick agent-refresh-status!)
-(add-hook! 'dired-visit (lambda (dir) (agent-refresh-status!)))
+(add-hook! 'current-changed agent-refresh-status!)
+(add-hook! 'tick (lambda () (agent-refresh-status!)))
 
 ;;; Kinds: the briefs of all folders, (q 'brief "picker"), and the jobs,
 ;;; (q 'job (field 'state "running")). A job is a folder: open it to see

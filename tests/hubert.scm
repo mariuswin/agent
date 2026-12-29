@@ -120,6 +120,19 @@
     (test-equal "and says which did not fit" '(job-accepted "/j" ("/p/b: OLD does not occur"))
       (car sent))))
 
+(test-group "the status follows what you look at"
+  (set! agent-running? #t)
+  (set! sent '())
+  (run-hook 'current-changed (string-append home "/code/beta/x.scm"))
+  (test-equal "asks for the new folder's status"
+    `(status (editor (folder ,(string-append home "/code/alpha"))))
+    (car sent))
+  (run-hook 'current-changed "*agenda*")
+  (test-equal "a buffer without a file changes nothing" 1 (length sent))
+  (run-hook 'current-changed (string-append home "/code/alpha/y.scm"))
+  (test-equal "nor the same project" 1 (length sent))
+  (set! agent-running? #f))
+
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "hubert")
 (system* "rm" "-rf" tmp)
