@@ -72,6 +72,7 @@
   (lambda (port)
     (head port)
     (for-each (lambda (e) (put-chunk port (event->string e))) events)
+    (force-output port)
     (sleep seconds)))
 
 (define (status-reply code body)

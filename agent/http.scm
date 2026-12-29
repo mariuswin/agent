@@ -197,6 +197,9 @@ the server closes the stream."
                       ""))))
               (unless body-port
                 (network-error "answer without a body"))
+              ;; Guile's chunked port fills its whole buffer before it
+              ;; returns; unbuffered, each event is read as it arrives.
+              (setvbuf body-port 'none)
               (read-sse body-port touch on-event)
               (when (atomic-box-ref timed-out)
                 (network-error "timed out"))))
