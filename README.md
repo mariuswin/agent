@@ -232,6 +232,8 @@ commits `~/chats`. Nothing of pi-one is used after that.
   it change by change with the keys you know, and Hubert never has to
   reload a file behind your back. Jobs never wait for an answer; they
   stop and report.
+- **`private!` instead of the spec's `confidential!`,** for folders only;
+  labels per kind (mail) come with step 8.
 - **No helpers yet** (the read-only jobs the agent starts itself).
 - **The Chat Completions adapter came early** (RedPill, Z.ai). It has no
   attestation check and no labels yet, so real mail stays out until

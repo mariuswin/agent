@@ -295,19 +295,25 @@
         (loop)))))
 
 (define (start-turn! text editor)
-  (catch #t
-    (lambda ()
-      (let ((chat (chat-for (editor-folder editor))))
-        (wait-for-brief! chat)
-        (left-folder! chat)
-        (with-mutex answer-lock (set! stop-requested? #f))
-        (add-message! chat text editor)
-        (call-with-new-thread (lambda () (run-turns! chat text)))))
-    (lambda (key . args)
-      (with-mutex queue-lock (set! running? #f))
-      (emit 'error (if (and (pair? args) (model-error? (car args)))
-                       (model-error-message (car args))
-                       (format #f "~a ~s" key args))))))
+  ;; On its own thread: opening the chat may archive it and update its
+  ;; brief first, and stdin must stay free for (stop) meanwhile.
+  (with-mutex answer-lock (set! stop-requested? #f))
+  (call-with-new-thread
+   (lambda ()
+     (let ((chat (catch #t
+                   (lambda ()
+                     (let ((chat (chat-for (editor-folder editor))))
+                       (wait-for-brief! chat)
+                       (left-folder! chat)
+                       (add-message! chat text editor)
+                       chat))
+                   (lambda (key . args)
+                     (with-mutex queue-lock (set! running? #f))
+                     (emit 'error (if (and (pair? args) (model-error? (car args)))
+                                      (model-error-message (car args))
+                                      (format #f "~a ~s" key args)))
+                     #f))))
+       (when chat (run-turns! chat text))))))
 
 (define (handle-ask! fields)
   (let ((text (or (assq-ref fields 'text) ""))
