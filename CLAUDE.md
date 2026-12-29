@@ -1,4 +1,4 @@
-# agent: notes for Claude
+# schemer: notes for Claude
 
 - The user's spec is `Agent spec one assistant, a brief per folder/Agent
   spec one assistant, a brief per folder.md` (with its image). Don't edit
@@ -10,14 +10,14 @@
 - What needs Hubert itself (`#:ai` on define-command, the socket to the
   harness, proposals shown as diffs, a second cursor, sending context, the
   chat buffer) is built in Hubert: ~/Sync/Code/hubert (Rust + Guile 3;
-  read its README.md, DEVIATIONS.md and scheme/hubert/README.md first;
-  ARCHITECTURE.md there is that project's spec). Another session may work
+  read its README.md, DESIGN.md and scheme/hubert/README.md first;
+  DESIGN.md there is that project's spec). Another session may work
   on Hubert too, so make Hubert changes in a git worktree on a branch
   named `agent` (`git -C ~/Sync/Code/hubert worktree add
   ~/Sync/Code/hubert-agent agent`), run Hubert's tests, clippy and fmt
   there, and rebase on main before merging. Never force-push main.
 - Kinds and q are built as Scheme in Hubert; their design is in
-  ~/Sync/Code/schemium/SPEC.md (with Guix and passwords).
+  ~/Sync/Code/schemium/DESIGN.md (with Guix and passwords).
 - This machine is NixOS: `nix develop -c make check` runs the tests (Guile,
   guile-gnutls, guile-json come from flake.nix). Secrets: never print an
   API key. The harness reads provider keys itself from KeePassXC (Secret

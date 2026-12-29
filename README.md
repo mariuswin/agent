@@ -1,9 +1,10 @@
 # schemer
 
-One assistant inside [Hubert](https://github.com/mariuswin/hubert). It
-works on your buffers with your commands, keeps one notebook per folder,
-and Hubert decides what it may do. The harness is a small Guile program
-of its own.
+One assistant inside [Hubert](https://github.com/mariuswin/hubert), which is
+part of [Schemium](https://github.com/mariuswin/schemium), the Guile desktop
+where everything is a file. It works on your buffers with your commands,
+keeps one notebook per folder, and Hubert decides what it may do. The
+harness is a small Guile program of its own.
 
 Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>);
 decisions made since are below.
