@@ -3,7 +3,8 @@
 ;;; A notebook is a folder under ~/chats that mirrors one of your folders:
 ;;;
 ;;;   brief.org     what matters now, one page at most; its #+RELATED: line
-;;;                 names related projects, #+MODEL: the model of its chats
+;;;                 names related projects, #+MODEL: the model of its chats,
+;;;                 #+PRIVATE: t makes the notebook private
 ;;;   tasks.org     tasks, Org headings with TODO NEXT WAITING | DONE CANCELLED
 ;;;   inbox.org     notes from other notebooks (and from you): TODO until read
 ;;;   current.scm   the chat, one message per line
@@ -175,7 +176,7 @@ Returns the notebook, or raises an error for the model."
 * Next
 * Open")
 
-(define* (brief-snapshot notebook #:key (private? (private-folder? (notebook-project notebook))))
+(define* (brief-snapshot notebook #:key (private? (notebook-private? notebook)))
   "What a new chat starts from: where its notebook is, the brief, the open
 tasks, and the first lines of the related projects' briefs. A chat that
 is not private sees only the names of private projects."
@@ -205,7 +206,7 @@ is not private sees only the names of private projects."
                      (let ((nb (false-if-exception (find-notebook name))))
                        (cond
                         ((not nb) (format #f "~a: no notebook yet" name))
-                        ((and (not private?) (private-folder? (notebook-project nb)))
+                        ((and (not private?) (notebook-private? nb))
                          (format #f "~a (~a): private" name (notebook-project nb)))
                         (else
                          (let ((head (head-lines (brief-text nb) 5)))
@@ -225,7 +226,14 @@ is not private sees only the names of private projects."
 ;;; The model
 
 (define (notebook-private? notebook)
-  (private-folder? (notebook-project notebook)))
+  "Whether NOTEBOOK is private: its folder is (AGENT_PRIVATE, private! in
+Hubert), or its brief says #+PRIVATE: t."
+  (or (private-folder? (notebook-project notebook))
+      (brief-says-private? (brief-text notebook))))
+
+(define (brief-says-private? text)
+  (let ((v (org-keyword text "PRIVATE")))
+    (and v (member (string-downcase v) '("t" "yes" "true")) #t)))
 
 (define (notebook-model-name notebook)
   "The model NOTEBOOK's chats use: the trusted model in a private folder,
@@ -308,8 +316,7 @@ DONE (with the time read) in inbox.org."
 
 (define* (leave-note! to text #:key (from (current-notebook)))
   "Leave TEXT as a note in notebook TO's inbox. Returns TO."
-  (when (and from (private-folder? (notebook-project from))
-             (not (private-folder? (notebook-project to))))
+  (when (and from (notebook-private? from) (not (notebook-private? to)))
     (tool-error "This chat is private; its notes stay out of ~a, which is not." (notebook-name to)))
   (let* ((file (inbox-file to))
          (old (read-text file))
@@ -361,6 +368,9 @@ a short note, or raises an error for the model."
                                   (substring text (+ i (string-length old))))))
               (0 (tool-error "old is not in ~a (the user may have changed it; their version wins). It reads now:\n~a" file text))
               (n (tool-error "old occurs ~a times in ~a; add lines around it." n file)))))))
+    (when (and (string=? file "brief.org")
+               (brief-says-private? text) (not (brief-says-private? result)))
+      (tool-error "The brief's #+PRIVATE: line stays; only the user removes it."))
     (when (string=? file "brief.org")
       (let ((n (length (lines (string-trim-right result)))))
         (when (or (> n (brief-max-lines)) (> (string-length result) (brief-max-chars)))

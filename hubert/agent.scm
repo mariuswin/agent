@@ -303,15 +303,18 @@ was running continues from its saved chat when you ask again."
 (define (agent-chats-folder) (string-append (home-directory) "/chats"))
 
 (define (agent-private-brief? path)
-  ;; A brief in the notebook of a private folder.
+  ;; A brief in the notebook of a private folder, or one that says so.
   (let ((home (home-directory)))
-    (exists (lambda (f)
+    (or
+     (exists (lambda (l) (string-match "^#\\+private:[ \t]*(t|yes|true)[ \t]*$" (string-downcase l)))
+             (read-lines path 30))
+     (exists (lambda (f)
               (let* ((f (expand-home f))
                      (mirror (if (under? f home)
                                  (string-append (agent-chats-folder) (substring f (string-length home) (string-length f)))
                                  (string-append (agent-chats-folder) "/root" f))))
                 (under? path mirror)))
-            agent-private-folders)))
+            agent-private-folders))))
 
 (define-kind 'brief
   #:paths (lambda ()

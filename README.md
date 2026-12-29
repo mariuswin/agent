@@ -132,9 +132,10 @@ a project gets a notebook of its own when you write its `brief.org`.
   what a request cost; other prices come from `agent-prices`, and a model
   without one counts tokens only (the status line shows `+?`). At the
   monthly limit no more requests go out.
-- **Private folders** (`private!`, `AGENT_PRIVATE`) are notebooks of
-  their own whose chats use only the trusted model; `agent-model` cannot
-  change that.
+- **Private folders** (`private!`, `AGENT_PRIVATE`, or `#+PRIVATE: t` in
+  a brief) are notebooks of their own whose chats use only the trusted
+  model; `agent-model` cannot change that, and the agent cannot remove
+  the `#+PRIVATE:` line. Other chats see a private project by name only.
 
 ## Decisions
 

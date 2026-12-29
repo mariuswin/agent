@@ -545,7 +545,12 @@
     (test-equal "adds a task" '(ok . "Changed tasks.org.")
       (call-tool "edit-notebook" (scm->json-string '((file . "tasks.org") (old . "* DONE Filtering\n")
                                                      (new . "* DONE Filtering\n* TODO Write docs\n")))))
-    (test-equal "it is open" "TODO Write docs" (cadr (open-tasks (chats-path "code/alpha"))))))
+    (test-equal "it is open" "TODO Write docs" (cadr (open-tasks (chats-path "code/alpha")))))
+  (write-file "home/chats/papers/thesis/brief.org" "#+TITLE: Thesis\n#+PRIVATE: t\n* Goal\nA private draft.\n")
+  (test-assert "a brief can make its notebook private" (notebook-private? (chats-path "papers/thesis")))
+  (parameterize ((current-notebook (chats-path "papers/thesis")))
+    (test-equal "the agent cannot remove that line" 'error
+      (car (call-tool "edit-notebook" (scm->json-string '((file . "brief.org") (old . "#+PRIVATE: t\n") (new . ""))))))))
 
 (test-group "the inbox"
   (let ((beta (chats-path "code/beta")) (alpha (chats-path "code/alpha")))

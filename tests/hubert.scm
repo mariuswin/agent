@@ -22,6 +22,8 @@
 
 (write-file (string-append home "/chats/code/alpha/brief.org")
             "#+TITLE: Alpha\n#+RELATED: beta, gamma\n* Goal\nMove the picker.\n")
+(write-file (string-append home "/chats/notes/brief.org")
+            "#+TITLE: Notes\n#+PRIVATE: t\n* Goal\nAnother secret.\n")
 (write-file (string-append home "/chats/health/brief.org")
             "#+TITLE: Health\n* Goal\nSecret test phrase.\n")
 
@@ -83,8 +85,9 @@
   (parameterize ((agent-call? #t))
     (test-equal "the agent finds a private brief by name only" '()
       (q 'brief "Secret"))
-    (test-equal "but sees it is there" '("health")
-      (map title (q 'brief (lambda (r) (record-ref r 'private)))))))
+    (test-equal "but sees it is there" '("health" "notes")
+      (sort (map title (q 'brief (lambda (r) (record-ref r 'private)))) string<?))
+    (test-equal "a brief that says #+PRIVATE: t too" '() (q 'brief "Another secret"))))
 
 (define failures (test-runner-fail-count (test-runner-current)))
 (test-end "hubert")
