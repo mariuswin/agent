@@ -68,6 +68,48 @@
      (test-equal "goes to the harness with the folder" "ollama/qwen3" name))
     (other (test-assert "goes to the harness" #f))))
 
+(test-group "the page"
+  (define page "")
+  (define (%append! t) (set! page (string-append page t)))
+  (set! output-append (lambda (name text) (%append! text)))
+  (set! output-take-input (lambda (name) (%append! "a question") "a question"))
+  (define (events . es)
+    ;; What a turn writes, after its question.
+    (agent-send-input)
+    (set! page "")
+    (for-each agent-event es)
+    page)
+  (set! requests '())
+  (agent-page!)
+  (test-assert "is Markdown" (member '(output-type "*agent*" "agent.md") requests))
+  (test-equal "starts with the prompt" "> " page)
+  (agent-send-input)
+  (test-equal "a blank line after the question" "> a question\n\n" page)
+  (test-equal "tool calls are lines of code, set off by blank lines"
+    (string-append "Let me see.\n\n`read-file ~/a.md`\n`propose-edit ~/a.md`\n\nDone.\n\n> ")
+    (events '(text "Let me ") '(text "see.")
+            `(tool "read-file" ,(format "{\"path\": \"~a/a.md\"}" home))
+            `(tool "propose-edit" ,(format "{\"old\": \"| `x` |\", \"path\":\"~a/a.md\"}" home))
+            '(text "Done.") '(done)))
+  (test-equal "arguments without a path are cut short, without backticks"
+    (string-append "`q " (make-string 80 #\') "…`")
+    (agent-tool-line "q" (make-string 200 #\`)))
+  (test-equal "a table keeps its lines"
+    "| a |\n|---|\n| 1 |\n\n> "
+    (events '(text "| a |\n|-") '(text "--|\n| 1 |\n") '(done)))
+  (test-equal "a code block cut off is ended before the prompt"
+    "````scheme\n(foo\n````\n\n[stopped]\n\n> "
+    (events '(text "````sch") '(text "eme\n(foo") '(stopped)))
+  (test-equal "and one that is whole is left alone"
+    "```\n$$\n```\n\n> "
+    (events '(text "```\n$$\n```") '(done)))
+  (test-equal "so is an open formula" "$$\nx + y\n$$\n\n[stopped: no]\n\n> "
+    (events '(text "$$\nx + y\n") '(error "no")))
+  (test-equal "a formula on one line is not open" "$$x$$\n\n> "
+    (events '(text "$$x$$") '(done)))
+  (test-equal "LaTeX's brackets too" "\\[\na\n\\]\n\n> "
+    (events '(text "\\[\na") '(done))))
+
 (test-group "the status line"
   (agent-event '(status (model . "zai/glm-5.1") (tokens . 12345) (cost . 0.04) (cost-known . #t)
                         (month . 3.5) (limit . 50) (jobs . 0) (private . #f)))

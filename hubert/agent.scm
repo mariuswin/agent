@@ -17,7 +17,8 @@
 ;;; buffer *agent*, a page of its own (no windows beside yours; see
 ;;; the README's decisions). Earlier questions and answers on it are protected; you
 ;;; write after the last "> ", and an answer goes in above anything you
-;;; write meanwhile.
+;;; write meanwhile. The page reads as Markdown, rendered as your .md files
+;;; are (Hubert's render-markup option, on in the paper flavour).
 
 (define agent-root
   ;; The repository this file is in.
@@ -102,8 +103,82 @@ the protocol of agent/serve.scm on stdin and stdout.")
   (unless agent-page-ready?
     (set! agent-page-ready? #t)
     (output-buffer agent-buffer)
+    (when (defined? 'output-type) (output-type agent-buffer "agent.md"))
     (output-input agent-buffer)
-    (output-append agent-buffer "> ")))
+    (agent-write "> ")))
+
+;; What is on the page is Markdown, and a code block or formula left open
+;; (an answer cut off, a tool call in the middle) would take in everything
+;; below it. So the page's writer keeps track of what is open and ends it
+;; before it writes anything of its own.
+(define agent-line "")                  ; the page's last line so far
+(define agent-blank 2)                  ; line breaks the page ends with
+(define agent-open #f)                  ; what ends the open block, or #f
+
+(define (agent-fence line)
+  ;; The ``` or ~~~ (or longer) LINE starts with, or #f.
+  (let ((m (string-match "^[ \t]*(```+|~~~+)" line)))
+    (and m (match:substring m 1))))
+
+(define (agent-track-line! line)
+  ;; As Hubert finds blocks (scan in render/src/markup.rs).
+  (define (opens? open close)
+    (let ((t (string-trim line)))
+      (and (string-prefix? open t)
+           (not (string-contains t close (string-length open))))))
+  (cond ((not agent-open)
+         (set! agent-open (or (agent-fence line)
+                              (and (opens? "$$" "$$") "$$")
+                              (and (opens? "\\[" "\\]") "\\]"))))
+        ((if (member agent-open '("$$" "\\]"))
+             (string-contains line agent-open)
+             (agent-fence line))
+         (set! agent-open #f))))
+
+(define (agent-track! text)
+  (string-for-each
+   (lambda (c)
+     (cond ((char=? c #\newline)
+            (agent-track-line! agent-line)
+            (set! agent-line "")
+            (set! agent-blank (+ agent-blank 1)))
+           (else
+            (set! agent-line (string-append agent-line (string c)))
+            (set! agent-blank 0))))
+   text))
+
+(define (agent-write text)
+  "Add TEXT to the page."
+  (unless (string=? text "")
+    (agent-track! text)
+    (output-append agent-buffer text)))
+
+(define (agent-break! breaks)
+  "End an open block and the line; at least BREAKS line breaks (2: a blank
+line) then end the page."
+  (when (and agent-open (not (string=? agent-line "")))
+    (agent-write "\n"))
+  (when agent-open
+    (agent-write (string-append agent-open "\n")))
+  (when (< agent-blank breaks)
+    (agent-write (make-string (- breaks agent-blank) #\newline))))
+
+(define (agent-prompt!)
+  (agent-break! 2)
+  (agent-write "> "))
+
+(define (agent-tool-line name args)
+  ;; One line in code: the tool and the file it works on, else its
+  ;; arguments cut short (the chat's file has them in full).
+  (let* ((m (string-match "\"path\"[ \t]*:[ \t]*\"(([^\"\\]|\\\\.)*)\"" args))
+         (what (cond (m (abbreviate (match:substring m 1)))
+                     ((string=? args "{}") "")
+                     ((> (string-length args) 80) (string-append (substring args 0 80) "…"))
+                     (else args)))
+         (line (string-trim-both (string-append name " " what))))
+    (string-append "`" (string-map (lambda (c) (if (memv c '(#\` #\newline)) #\' c)) line) "`")))
+
+(define agent-tool-last? #f)            ; is a tool's line the page's last?
 
 (define (agent-turn-to-page)
   (agent-page!)
@@ -136,12 +211,13 @@ with Ctrl+Enter."
     (agent-page!)
     (unless (agent-page? editor)
       (set! agent-pending-editor editor)
-      (output-append agent-buffer (agent-about editor)))
+      (agent-write (agent-about editor)))
     (agent-turn-to-page)))
 
 (define-command (agent-send-input)
   "Send what you wrote on the *agent* page."
-  (let ((text (string-trim-both (output-take-input agent-buffer))))
+  (let* ((typed (output-take-input agent-buffer))
+         (text (string-trim-both typed)))
     (if (string=? text "")
         (message "Agent: write a question after the >")
         (let ((editor (if (null? agent-notes)
@@ -150,7 +226,8 @@ with Ctrl+Enter."
                                   (list (cons 'notes (reverse agent-notes)))))))
           (set! agent-pending-editor '())
           (set! agent-notes '())
-          (output-append agent-buffer "\n\n")
+          (agent-track! typed)
+          (agent-break! 2)
           (set! agent-busy? #t)
           (agent-send (list 'ask (cons 'text text) (cons 'editor editor)
                             (cons 'tools (ai-tools))))))))
@@ -209,28 +286,43 @@ was running continues from its saved chat when you ask again."
   (set! agent-busy? #f)
   (message "Agent stopped"))
 
+(define (agent-end-turn! note)
+  ;; NOTE (or #f) on a line of its own, then room for the next question.
+  (set! agent-tool-last? #f)
+  (when note
+    (agent-break! 2)
+    (agent-write note))
+  (agent-prompt!))
+
 (define (agent-event datum)
   (case (car datum)
-    ((text) (output-append agent-buffer (cadr datum)))
-    ((tool) (output-append agent-buffer (format "\n[~a ~a]\n" (cadr datum) (caddr datum))))
+    ((text)
+     (when agent-tool-last?
+       (set! agent-tool-last? #f)
+       (agent-break! 2))
+     (agent-write (cadr datum)))
+    ((tool)
+     (agent-break! (if agent-tool-last? 1 2))
+     (agent-write (agent-tool-line (cadr datum) (caddr datum)))
+     (set! agent-tool-last? #t))
     ((retry) (message "Agent: ~a; trying again (~a of 3) in ~a s"
                       (cadddr datum) (cadr datum) (caddr datum)))
     ((queued) (message "Agent: added to the running turn"))
     ((done)
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (output-append agent-buffer "\n\n> ")
+     (agent-end-turn! #f)
      (unless (agent-page? (editor-context))
        (message "Agent: the answer is in *agent*")))
     ((stopped)
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (output-append agent-buffer "\n[stopped]\n\n> ")
+     (agent-end-turn! "[stopped]")
      (message "Agent: stopped"))
     ((error)
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (output-append agent-buffer (format "\n[stopped: ~a]\n\n> " (cadr datum)))
+     (agent-end-turn! (format "[stopped: ~a]" (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
     ((status) (set! agent-status (cdr datum)))
     ((chat) (set! agent-chat-private? (and (caddr datum) #t)))

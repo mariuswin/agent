@@ -48,7 +48,10 @@ The chat is the page `*agent*`. Write after the last `>` and send with
 Ctrl+Enter; the answer streams in below. Earlier questions and answers
 are protected, and what you write while it answers stays under the
 answer. Alt+A from your code turns to the page and notes your selection,
-which goes with the next question. `agent-show` turns to the page,
+which goes with the next question. The page is Markdown, rendered as your
+`.md` files are (Hubert's `render-markup`, on in the paper flavour):
+tables, formulas, code and headings. A tool call is one line, the tool and
+the file it works on; the chat's file has it in full. `agent-show` turns to the page,
 `agent-restart` ends the harness (options take effect when it starts
 again). The status segment `agent` shows the folder's model, the size and
 cost of its chat, the month against the limit, running jobs, and `agent…`
