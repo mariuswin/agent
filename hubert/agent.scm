@@ -64,11 +64,15 @@ what is in them stays out of other chats. Takes effect at agent-restart."
        (list (format "AGENT_MONTHLY_LIMIT=~a" (option 'agent-monthly-limit)))
        '())
    (if (option 'agent-prices) (list (string-append "AGENT_PRICES=" (expand-home (option 'agent-prices)))) '())
-   (list "nix" "run" agent-root "--" "--serve")))
+   ;; An installed harness (Schemium's schemer package), else this
+   ;; repository through Nix.
+   (if (search-path (parse-path (or (getenv "PATH") "")) "schemer")
+       (list "schemer" "--serve")
+       (list "nix" "run" agent-root "--" "--serve"))))
 
 (define-option agent-command #f
   "The harness to start, a program and its arguments, or #f for the
-default (nix run with the provider). It must speak
+default (schemer from PATH, else nix run on this repository). It must speak
 the protocol of agent/serve.scm on stdin and stdout.")
 
 (define agent-process 4711)             ; the process id for Hubert

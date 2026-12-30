@@ -34,6 +34,10 @@ In `~/.config/hubert/init.scm`:
 (set-status-line! 'text '(modified name) '(agent position))
 ```
 
+On [Schemium](https://github.com/mariuswin/schemium) the harness is the
+package `schemer` and its config loads `agent.scm` already; Hubert starts
+`schemer --serve` when it is on `PATH`, else `nix run` on this repository.
+
 The chat is the page `*agent*`. Write after the last `>` and send with
 Ctrl+Enter; the answer streams in below. Earlier questions and answers
 are protected, and what you write while it answers stays under the
