@@ -6,6 +6,12 @@ where everything is a file. It works on your buffers with your commands,
 keeps one notebook per folder, and Hubert decides what it may do. The
 harness is a small Guile program of its own.
 
+| The chat is a page you write on | Its edit is a proposal in your file |
+|---|---|
+| ![The agent page in Hubert: a question about a median, the two tool calls, the answer, and a prompt for the next question](docs/img/chat.png) | ![A Scheme file in Hubert with the proposed lines marked green and the old line struck through in red](docs/img/proposal.png) |
+
+<p align="center"><sub>Hubert with Schemer. The model's part is scripted for the picture; Hubert ran the tool calls, and the proposal is a real one.</sub></p>
+
 Design: [the spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>);
 decisions made since are below.
 
