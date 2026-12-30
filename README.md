@@ -250,6 +250,13 @@ commits `~/chats`. Nothing of pi-one is used after that.
   in a terminal they are environment variables.
 - **Jobs came before step 6:** their shell runs in bubblewrap (not a Guix
   container yet), and only on the job's copy.
+- **To do: a job's shell on Guix, with the project's tools.** The sandbox
+  binds `/nix` only, so on Schemium its programs, all in `/gnu/store`, are
+  missing. It needs `/gnu/store` (and `/run/current-system`) read-only, and
+  the variables of the project's environment. Hubert has those
+  (`known-environment`, only for a project you allowed); it could pass them
+  when it starts a job. Loading one in the job would run the project's
+  `manifest.scm` without asking you.
 - **A job's diff becomes proposals** instead of `git apply`, so you take
   it change by change with the keys you know, and Hubert never has to
   reload a file behind your back. Jobs never wait for an answer; they
