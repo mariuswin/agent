@@ -902,7 +902,8 @@ insert into node_note values ('m2','n2','delta','Delivered already.','2026-12-28
 
 (define (wait-for-job dir)
   (let wait ((n 0))
-    (when (and (job-running? dir) (< n 300))
+    ;; Its copy goes after it says how it ended.
+    (when (and (or (job-running? dir) (file-exists? (job-ref* dir "WORK"))) (< n 300))
       (usleep 100000)
       (wait (1+ n)))))
 
@@ -914,7 +915,7 @@ its folder and the requests."
     (lambda (url requests)
       (setenv "OPENAI_API_KEY" "test-key")
       (setenv "AGENT_BASE_URL" url)
-      (let ((dir (start-job! notebook task)))
+      (let ((dir (start-job! notebook task #:check check)))
         (prepare dir)
         (wait-for-job dir)
         (unsetenv "AGENT_BASE_URL")
@@ -989,6 +990,57 @@ its folder and the requests."
                                       (text-reply "Done.")))))
       (test-equal "works too" '(("a.txt" "one\n" "two\n"))
         (parse-diff (read-text (string-append dir "/diff.patch")))))))
+
+(test-group "files that look like tests"
+  (test-equal "by their names" '("tests/a.scm" "src/x_test.go" "web/a.spec.ts" "src/FooTest.java" "test.sh")
+    (test-files (string-concatenate
+                 (map (lambda (f) (format #f "diff --git a/~a b/~a\n--- a/~a\n+++ b/~a\n@@ -1 +1 @@\n-a\n+b\n" f f f f))
+                      '("tests/a.scm" "src/x_test.go" "web/a.spec.ts" "src/FooTest.java" "test.sh"
+                        "src/contest.c" "latest.txt" "src/inspector.c" "attestation/a.scm"))))))
+
+(test-group "a job's check"
+  (let* ((project (home-path "code/iota"))
+         (notebook (chats-path "code/iota"))
+         (edit (lambda (old new id) (call-reply "edit-file" `((path . "a.txt") (old . ,old) (new . ,new)) #:id id)))
+         (report (lambda (dir) (read-text (string-append dir "/report.org")))))
+    (mkdir-p (string-append project "/tests"))
+    (sh project "git init -q . && echo one > a.txt && echo t > tests/t.txt && git add . && git commit -q -m first")
+    ;; It fails until a.txt says three; what it leaves behind is no change.
+    (let-values (((dir requests)
+                  (run-test-job notebook
+                                (list (edit "one" "two" "e1") (text-reply "All tests pass.")
+                                      (edit "two" "three" "e2")
+                                      (call-reply "edit-file" '((path . "tests/t.txt") (old . "t") (new . "u")) #:id "e3")
+                                      (text-reply "Now they do."))
+                                #:check "echo '* checking'; echo x > left-behind; grep three a.txt")))
+      (test-equal "a repaired job is done, and its check passed" "done, check passed" (job-outcome dir))
+      (test-equal "one more round" 5 (length requests))
+      (test-assert "the model is told the check before"
+        (string-contains (scm->json-string (first requests)) "the harness runs this check"))
+      (let ((told (scm->json-string (last (input-items (third requests))))))
+        (test-assert "and how it failed" (and (string-contains told "Exit status 1") (string-contains told "checking"))))
+      (test-assert "the report has the command" (string-contains (report dir) "* Check\n: echo '* checking'"))
+      (test-assert "every run with its status"
+        (and (string-contains (report dir) "- Run 1: failed (exit status 1)")
+             (string-contains (report dir) "- Run 2: passed (exit status 0)")))
+      (test-assert "and the output, as an example" (string-contains (report dir) "#+begin_example\n,* checking\nthree\n#+end_example"))
+      (test-assert "the whole output is a file"
+        (string-contains (read-text (string-append dir "/results/check-1.txt")) "checking"))
+      (test-assert "changed tests are named" (string-contains (report dir) "It changes tests: tests/t.txt."))
+      (test-equal "what the check wrote is not in the diff" '("a.txt" "tests/t.txt")
+        (map car (parse-diff (read-text (string-append dir "/diff.patch"))))))
+    (let-values (((dir requests)
+                  (run-test-job notebook (list (text-reply "Done.") (text-reply "Really.") (text-reply "I give up.") (text-reply "never"))
+                                #:check "echo no; exit 7")))
+      (test-equal "a check that keeps failing is told, not hidden" "done, check failed, exit status 7" (job-outcome dir))
+      (test-equal "after two repair rounds" 3 (length requests))
+      (test-assert "with every run" (string-contains (report dir) "- Run 3: failed (exit status 7)"))
+      (test-assert "beside the model's last word" (string-contains (report dir) "I give up.")))
+    (let-values (((dir requests) (run-test-job notebook (list (text-reply "Done.")) #:task "Check: rm -rf /")))
+      (test-equal "a job without a check" "done" (job-outcome dir))
+      (test-assert "has none in its report" (not (string-contains (report dir) "* Check\n"))))
+    (test-equal "a check is one line" 'error
+      (catch #t (lambda () (start-job! notebook "x" #:check "a\nb")) (const 'error)))))
 
 (test-group "the sandbox"
   (let* ((work (home-path "work"))

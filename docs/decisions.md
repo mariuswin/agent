@@ -45,6 +45,9 @@ What was decided since [the spec](<../Agent spec one assistant, a brief per fold
   would show the job `.git/config`. The harness makes the diff inside the
   sandbox too, since the job can write its copy's own `.git/config`, which
   can name programs for git to run.
+- **The harness runs a job's check,** not the model, so the report's result
+  is a fact and not the model's word. Two repair rounds at most: more seldom
+  help and cost a lot. A failed check does not hide the diff.
 - **A job's diff becomes proposals** instead of `git apply`, so you take
   it change by change with the keys you know, and Hubert never has to
   reload a file behind your back. Jobs never wait for an answer; they

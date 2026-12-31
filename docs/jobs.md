@@ -1,7 +1,8 @@
 # Background jobs
 
 A job works alone on one task while you go on: ask the agent (it has
-`start-job`) or run `agent-start-job` with the task and what done means.
+`start-job`) or run `agent-start-job` with the task, what done means and a
+check (or none).
 
 - **It starts from the brief and the task,** not from your chat, on the
   folder's model (the trusted one in a private folder).
@@ -20,6 +21,14 @@ A job works alone on one task while you go on: ask the agent (it has
   only after you allowed it. In a flake project `nix develop -c` works too,
   if its tools are in the store already. `guix shell` does not: the sandbox
   does not reach the Guix daemon.
+- **The harness checks it,** if you give it a check: a command of one line
+  such as `make check`. When the model says it is done, the harness runs
+  the check in the copy (same sandbox, ten minutes at most). If it fails, the
+  model gets the output and goes on, twice at most. The report has the
+  command, every run's exit status and the end of its output (all of it is
+  in `results/`), and says when the diff changes tests. A job whose check
+  still fails ends as `done, check failed`; you decide what to take. What
+  the check itself writes is not part of the diff.
 - **It never asks.** At its budget ($2, or 3 million input tokens where
   the price is unknown) or after 100 tool calls in a row it stops and
   reports.

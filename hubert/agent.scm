@@ -283,11 +283,13 @@ old chats and jobs."
          (vars (and path (defined? 'known-environment) (known-environment path))))
     (if vars (list (cons 'environment vars)) '())))
 
-(define-command (agent-start-job task done-when)
+(define-command (agent-start-job task done-when check)
   "Start a background job on TASK in this folder's project: it works alone
-on a copy and reports back with a diff. DONE-WHEN says when it is done."
+on a copy and reports back with a diff. DONE-WHEN says when it is done.
+CHECK is a command that proves it, such as make check: it runs in the copy
+at the end and its result is in the report; leave it empty for none."
   (let ((editor (editor-context)))
-    (agent-send (append (list 'job (cons 'task task) (cons 'done-when done-when))
+    (agent-send (append (list 'job (cons 'task task) (cons 'done-when done-when) (cons 'check check))
                         (agent-environment editor)
                         (list (cons 'editor editor))))))
 

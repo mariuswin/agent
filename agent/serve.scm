@@ -13,7 +13,8 @@
 ;;;   (status (editor . CTX))               (error MESSAGE)  (note MESSAGE)
 ;;;   (notebook (editor . CTX))             (status (model . NAME) (tokens . N)
 ;;;   (job (task . T) (done-when . D)         (cost . $) (month . $) ...)
-;;;        (environment . VARS)             (notebook PATH)
+;;;        (check . COMMAND)                (notebook PATH)
+;;;        (environment . VARS)
 ;;;        (editor . CTX))
 ;;;   (accept-job (editor . CTX))           (job-done DIR STATE TITLE)
 ;;;   (job-accepted DIR FAILURES)           (proposals DIR ((PATH OLD NEW) ...) SKIPPED)
@@ -192,7 +193,7 @@
            (sleep 2)
            (loop)))
        (hash-remove! watched dir)
-       (emit 'job-done dir (job-state dir) (job-title dir))
+       (emit 'job-done dir (job-outcome dir) (job-title dir))
        (emit-status! (dirname (dirname dir)))))))
 
 (set-job-started-hook! watch-job!)
@@ -211,7 +212,8 @@
   (let* ((editor (or (assq-ref fields 'editor) '()))
          (notebook (notebook-folder (editor-folder editor)))
          (dir (start-job! notebook (or (assq-ref fields 'task) "")
-                          #:done-when (or (assq-ref fields 'done-when) ""))))
+                          #:done-when (or (assq-ref fields 'done-when) "")
+                          #:check (or (assq-ref fields 'check) ""))))
     (emit 'note (format #f "job started: ~a" (job-title dir)))
     (emit-status! notebook)))
 

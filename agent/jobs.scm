@@ -8,6 +8,11 @@
 ;;;   report.org   its report and what it changed, when it ends
 ;;;   diff.patch   the change, against the state you started it from
 ;;;   log          what its process wrote
+;;;   results/     long results, and the output of the check
+;;;
+;;; A job may have a check, a command the harness runs in the copy when the
+;;; model says it is done. If it fails the model gets its output and goes
+;;; on, twice at most; every run is in the report.
 ;;;
 ;;; It works on a git repository of its own in ~/.cache/schemer/work/ID:
 ;;; the history of your branch and your current state, uncommitted and
@@ -44,6 +49,7 @@
   #:export (agent-script max-jobs job-budget job-max-tokens job-max-calls
             in-job?
             start-job! run-job! job-running? running-jobs all-jobs
+            job-outcome max-repairs test-files
             job-state job-title job-folder job-dir-of newest-done-job
             parse-diff job-proposals accept-job!
             set-job-started-hook! set-project-environment!
@@ -308,9 +314,12 @@ from (its baseline)."
     (git work "commit" "-q" "--no-verify" "--allow-empty" "-m" "The state the job started from")
     (string-trim-both (git work "rev-parse" "HEAD"))))
 
-(define* (start-job! notebook task #:key (done-when "") (budget (job-budget)))
-  "Start a job on TASK for NOTEBOOK's project; returns its folder."
+(define* (start-job! notebook task #:key (done-when "") (check "") (budget (job-budget)))
+  "Start a job on TASK for NOTEBOOK's project; returns its folder. CHECK is
+a command the harness runs in the copy when the job is done, or empty."
   (when (in-job?) (tool-error "A job cannot start another job."))
+  (when (string-index (string-trim-both check) #\newline)
+    (tool-error "The check must be one line."))
   (when (>= (length (running-jobs)) (max-jobs))
     (tool-error "~a jobs are running, the most at once; wait for one to finish." (max-jobs)))
   (let* ((folder (notebook-project notebook))
@@ -333,6 +342,8 @@ from (its baseline)."
                   "#+BASE: " base "\n"
                   (format #f "#+BUDGET: ~,2f\n" budget)
                   "#+STARTED: " (org-time) "\n"
+                  ;; Always there: a line "Check: ..." of the task is not it.
+                  "#+CHECK: " (string-trim-both check) "\n"
                   "* Task\n" (string-trim-both task) "\n"
                   "* Done when\n" (if (string-null? (string-trim-both done-when)) "The task is done." done-when) "\n"))
     (spawn-job! dir)
@@ -437,18 +448,98 @@ from (its baseline)."
                                      0)))
               0 messages)))
 
+;;; The check: a command the harness runs itself when the model says it is
+;;; done, so the report does not rest on the model's word.
+
+;; How often a job may go on after a failed check.
+(define max-repairs (make-parameter 2))
+
+(define (job-check dir)
+  "The check command of job DIR, or #f."
+  (let ((c (job-ref dir "CHECK")))
+    (and c (not (string-null? c)) c)))
+
+(define (check-passed? c) (eqv? 0 (cadr c)))
+
+(define (run-check! dir work check n)
+  ;; (output status file) of the N-th run; its whole output is saved. The
+  ;; copy is then as it was before (job-diff has put it into git's index):
+  ;; what a check writes is not the job's change.
+  (let-values (((out code) (run-in-sandbox work check)))
+    (run-in-sandbox work "git checkout -q -- . ; git clean -fdq")
+    (list out code (save-result dir (format #f "check-~a" n) out))))
+
+(define (last-part text most)
+  ;; The end of TEXT, where checks say what failed, from a line's start.
+  (if (<= (string-length text) most)
+      text
+      (let* ((end (string-take-right text most))
+             (i (string-index end #\newline)))
+        (string-append "[...]\n" (if i (substring end (1+ i)) end)))))
+
+(define (check-message check c)
+  (format #f "[From the harness, not the user] The check failed: ~a\nExit status ~a. The end of its output (all of it is in ~a):\n~a\n\nFix the cause, not the check, then report again."
+          check (cadr c) (caddr c) (last-part (car c) 6000)))
+
+(define (example text)
+  ;; TEXT as an Org example block; its lines cannot end the block.
+  (string-append "#+begin_example\n"
+                 (string-join (map (lambda (l) (if (string-match "^,*(\\*|#\\+)" l) (string-append "," l) l))
+                                   (string-split (string-trim-right text) #\newline))
+                              "\n")
+                 "\n#+end_example\n"))
+
+(define (check-result checks)
+  (cond ((null? checks) "not run")
+        ((check-passed? (last checks)) "passed")
+        (else (format #f "failed, exit status ~a" (cadr (last checks))))))
+
+(define (check-section check checks)
+  ;; The report's part on the check; CHECKS are its runs, oldest first.
+  (string-append
+   "* Check\n: " check "\n"
+   (cond
+    ((null? checks) "Not run: the job did not get done.\n")
+    (else
+     (string-append
+      (string-concatenate
+       (map (lambda (c n)
+              (format #f "- Run ~a: ~a (exit status ~a), [[file:results/check-~a.txt][output]]\n"
+                      n (if (check-passed? c) "passed" "failed") (cadr c) n))
+            checks (iota (length checks) 1)))
+      (if (string-null? (string-trim-both (car (last checks))))
+          "It printed nothing.\n"
+          (example (last-part (car (last checks)) 3000))))))))
+
+(define test-rx (make-regexp "(^|[/._-])(tests?|specs?|__tests__)([/._-]|$)|(Tests?|Spec)\\.[A-Za-z]+$"))
+
+(define (test-files diff)
+  "The files in DIFF that look like tests, by their names."
+  (filter (lambda (f) (regexp-exec test-rx f))
+          (delete-duplicates (filter string? (map car (parse-diff diff))))))
+
+(define (job-outcome dir)
+  "The state of job DIR in words, with its check's result."
+  (string-append (job-state dir)
+                 (if (and (job-check dir) (member (job-state dir) '("done" "stopped" "failed")))
+                     (string-append ", check " (or (job-ref dir "CHECKED") "not run"))
+                     "")))
+
 (define (run-job! dir)
   "Do the job in DIR (in its own process); write its report and diff."
   (let* ((notebook (dirname (dirname dir)))
          (work (job-ref dir "WORK"))
          (base (job-ref dir "BASE"))
          (budget (or (let ((b (job-ref dir "BUDGET"))) (and b (string->number b))) (job-budget)))
+         (check (job-check dir))
          (text (read-text (job-file dir)))
          (task (let ((i (string-contains text "* Task\n"))) (if i (substring text (+ i 7)) text)))
          (stop? (lambda () (or (not (file-exists? (job-file dir)))
                                (file-exists? (string-append dir "/stop")))))
          (state "done")
-         (report ""))
+         (report "")
+         (checks '())                   ; newest first
+         (checked-diff #f))             ; the change as it was checked
     (parameterize ((in-job? #t)
                    (current-work work)
                    (max-tool-calls (job-max-calls)))
@@ -463,35 +554,48 @@ from (its baseline)."
                                  `(brief (text . ,(string-append job-instructions "\n\n"
                                                                  (brief-snapshot notebook)))))
                 (set! chat (open-chat model #:file (chat-file chat)))
-                (add-user-message! chat (string-append task "\nThe copy you work on: " work)
+                (add-user-message! chat (string-append
+                                         task "\nThe copy you work on: " work
+                                         (if check
+                                             (string-append "\nWhen you report, the harness runs this check in the copy: " check)
+                                             ""))
                                    #:context (message-context #:folder work)))
-              (let* ((over? (lambda ()
-                              (let ((s (spent (chat-messages chat))))
-                                (if (messages-cost-known? (chat-messages chat))
-                                    (> (car s) budget)
-                                    (> (cdr s) (job-max-tokens))))))
-                     (r (run-turn chat #:stopped? (lambda () (or (stop?) (over?)))
-                                  #:confirm (const #f))))
-                (set! report (or (and (string? r) r)
-                                 (let ((m (find (lambda (m) (and (eq? (car m) 'assistant)
-                                                                 (let ((t (assq-ref (cdr m) 'text)))
-                                                                   (and t (not (string-null? t))))))
-                                                (reverse (chat-messages chat)))))
-                                   (if m (assq-ref (cdr m) 'text) ""))))
-                (set! state (cond ((stop?) "stopped")
-                                  ((over?) "stopped")
-                                  ((eq? r 'stopped) "stopped")
-                                  ((not (string? r)) "stopped")
-                                  (else "done")))
+              (let ((over? (lambda ()
+                             (let ((s (spent (chat-messages chat))))
+                               (if (messages-cost-known? (chat-messages chat))
+                                   (> (car s) budget)
+                                   (> (cdr s) (job-max-tokens)))))))
+                (let work-on ()
+                  (set! checked-diff #f)
+                  (let ((r (run-turn chat #:stopped? (lambda () (or (stop?) (over?)))
+                                     #:confirm (const #f))))
+                    (set! report (or (and (string? r) r)
+                                     (let ((m (find (lambda (m) (and (eq? (car m) 'assistant)
+                                                                     (let ((t (assq-ref (cdr m) 'text)))
+                                                                       (and t (not (string-null? t))))))
+                                                    (reverse (chat-messages chat)))))
+                                       (if m (assq-ref (cdr m) 'text) ""))))
+                    (set! state (if (or (stop?) (over?) (not (string? r))) "stopped" "done"))
+                    (when (and check (string? r) (not (stop?)))
+                      (set! checked-diff (job-diff work base))
+                      (set! checks (cons (run-check! dir work check (1+ (length checks))) checks))
+                      (unless (or (check-passed? (car checks))
+                                  (>= (length checks) (1+ (max-repairs)))
+                                  (stop?) (over?))
+                        (add-user-message! chat (check-message check (car checks))
+                                           #:context (message-context #:folder work))
+                        (work-on)))))
                 (when (over?)
                   (set! report (string-append report "\n\n[Stopped: the job reached its budget.]"))))))
           (lambda (key . args)
             (set! state "failed")
-            (set! report (format #f "The job failed: ~a"
-                                 (if (and (pair? args) (model-error? (car args)))
-                                     (model-error-message (car args))
-                                     (cons key args))))))))
-    (finish-job! dir work base state report)))
+            (set! report (string-append
+                          (format #f "The job failed: ~a"
+                                  (if (and (pair? args) (model-error? (car args)))
+                                      (model-error-message (car args))
+                                      (cons key args)))
+                          (if (string-null? report) "" (string-append "\n\nIts report before that:\n" report))))))))
+    (finish-job! dir work base state report #:checks (reverse checks) #:made checked-diff)))
 
 (define (job-diff work base)
   "What changed in WORK since BASE: (diff . stat), or #f. In the sandbox:
@@ -509,8 +613,12 @@ the job could write its copy's .git/config, which names programs git runs."
               (let ((text (diff)))
                 (and text (cons text (or (diff "--stat") ""))))))))
 
-(define (finish-job! dir work base state report)
-  (let* ((made (job-diff work base))
+(define* (finish-job! dir work base state report #:key (checks '()) made)
+  "Write the report and the diff (MADE, when it is already made), then the
+state; the copy goes."
+  (let* ((made (or made (job-diff work base)))
+         (check (and (file-exists? (job-file dir)) (job-check dir)))
+         (tests (if made (test-files (car made)) '()))
          (diff (if made (car made) ""))
          (stat (if made (cdr made) "")))
     (when (file-exists? (job-file dir))
@@ -518,7 +626,11 @@ the job could write its copy's .git/config, which names programs git runs."
       (write-text! (string-append dir "/report.org")
                    (string-append "#+TITLE: Report: " (job-title dir) "\n"
                                   "* Report\n" (string-trim-both report) "\n"
+                                  (if check (check-section check checks) "")
                                   "* Changes\n"
+                                  (if (null? tests) ""
+                                      (string-append "It changes tests: " (string-join tests ", ")
+                                                     ". A check proves less then; look at these first.\n"))
                                   (cond
                                    ((not made)
                                     (format #f "The diff could not be made~a.\n"
@@ -526,8 +638,10 @@ the job could write its copy's .git/config, which names programs git runs."
                                                 (string-append "; the copy is still in " work) "")))
                                    ((string-null? diff) "None.\n")
                                    (else (string-append "[[file:diff.patch]]\n" stat)))))
-      (set-job-keyword! dir "STATE" state)
-      (set-job-keyword! dir "ENDED" (org-time)))
+      (when check (set-job-keyword! dir "CHECKED" (check-result checks)))
+      (set-job-keyword! dir "ENDED" (org-time))
+      ;; Last: who waits for the job reads the rest once this is there.
+      (set-job-keyword! dir "STATE" state))
     ;; The copy goes when its diff is made, or when you deleted the job.
     (when (and work (or made (not (file-exists? (job-file dir)))))
       (false-if-exception (run "rm" "-rf" work (environment-file work))))
@@ -628,13 +742,14 @@ paths, and the changes that cannot be proposals, as text."
 ;;; The tool that starts a job (in chats, not in jobs)
 
 (define-tool "start-job"
-  "Start a background job: it works alone on TASK on a copy of this project (your chat goes on), then reports back with a diff the user accepts or not. DONE_WHEN says how to know it is finished, e.g. \"all picker tests pass\". At most three run at once."
+  "Start a background job: it works alone on TASK on a copy of this project (your chat goes on), then reports back with a diff the user accepts or not. DONE_WHEN says how to know it is finished, e.g. \"all picker tests pass\". CHECK is a shell command of one line that proves it, e.g. \"make check\", if the project has one: it runs in the copy when the job is finished, and its result goes into the report. At most three run at once."
   '((type . "object")
-    (properties . ((task . ((type . "string"))) (done_when . ((type . "string")))))
+    (properties . ((task . ((type . "string"))) (done_when . ((type . "string"))) (check . ((type . "string")))))
     (required . #("task" "done_when")))
   (lambda (args)
     (let ((dir (start-job! (or (current-notebook) (tool-error "no notebook"))
                            (or (job-tool-args args "task") (tool-error "task is missing"))
-                           #:done-when (or (job-tool-args args "done_when") ""))))
+                           #:done-when (or (job-tool-args args "done_when") "")
+                           #:check (or (job-tool-args args "check") ""))))
       (format #f "Started the job ~a; it reports when it is done." (basename dir))))
   #:keep? #t)
