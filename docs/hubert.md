@@ -43,7 +43,8 @@ what you changed, with your next message.
 
 In Hubert the tools are Hubert's commands with `#:ai`, checked by Hubert on
 every call: `eval-scheme` runs a short Guile program with `q` in Guile's
-sandbox, `read-file` reads a buffer with your unsaved text, `propose-edit`
+sandbox, `read-file` reads a buffer with your unsaved text (a long one a page at a
+time, from the line the agent asks for), `propose-edit`
 changes a buffer as a proposal you answer. It finds your notes and cannot
 find a password. Its cursor shows in its own colour where it reads and
 writes.

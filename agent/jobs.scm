@@ -237,6 +237,13 @@ from (its baseline)."
       (tool-error "~a is outside the copy you work on (~a)." path work))
     real))
 
+(define (saved-result path)
+  ;; PATH when it is a long result this job's chat saved, else #f.
+  (let ((real (false-if-exception (canonicalize-path path)))
+        (results (and (current-notebook)
+                      (false-if-exception (canonicalize-path (string-append (current-notebook) "/results"))))))
+    (and real results (under? real results) real)))
+
 (define (sandbox-command work command)
   "The command line that runs COMMAND (sh) in a sandbox holding WORK."
   (list "bwrap" "--unshare-all" "--die-with-parent" "--new-session"
@@ -254,19 +261,15 @@ from (its baseline)."
 
 (define (define-job-tools!)
   (define-tool "read-file"
-    "Read a text file of the copy you work on. PATH is relative to it (or absolute inside it). OFFSET (first line, from 1) and LIMIT read part of a long file."
+    "Read a text file of the copy you work on. PATH is relative to it (or absolute inside it). OFFSET (first line, from 1) and LIMIT (number of lines) read part of a long file; a page that is not the whole file ends with a line that says how to read on."
     '((type . "object")
       (properties . ((path . ((type . "string"))) (offset . ((type . "integer"))) (limit . ((type . "integer")))))
       (required . #("path")))
     (lambda (args)
-      (let* ((p (work-path (or (job-tool-args args "path") (tool-error "path is missing"))))
-             (_ (unless (file-exists? p) (tool-error "~a does not exist." p)))
-             (lines (string-split (read-text p) #\newline))
-             (total (length lines))
-             (from (min total (1- (max 1 (or (job-tool-args args "offset") 1)))))
-             (n (min (- total from) (or (job-tool-args args "limit") (- total from)))))
-        (string-append (string-join (list-head (list-tail lines from) n) "\n")
-                       (if (< n total) (format #f "\n[lines ~a-~a of ~a]" (1+ from) (+ from n) total) "")))))
+      (let* ((path (or (job-tool-args args "path") (tool-error "path is missing")))
+             (p (or (saved-result path) (work-path path))))
+        (unless (file-exists? p) (tool-error "~a does not exist." p))
+        (page-text (read-text p) (integer-argument args "offset") (integer-argument args "limit")))))
   (define-tool "edit-file"
     "Change a file of the copy: OLD must occur exactly once and is replaced with NEW. An empty OLD writes a new file."
     '((type . "object")

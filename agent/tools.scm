@@ -17,6 +17,7 @@
             tool-schemas find-tool all-tools
             call-tool use-remote-tools! current-tools
             tool-error expand
+            large-result-tokens page-text integer-argument
             blocked-path? set-extra-blocked!))
 
 (define-record-type <tool>
@@ -88,6 +89,58 @@ errors go back to the model as text, so it can correct itself."
    (make-exception (make-error) (make-exception-with-message
                                  (apply format #f fmt args)))))
 
+;;; Long texts, a page at a time
+
+;; A tool result over this many tokens (about four characters each) does
+;; not go to the model whole: a file is read a page at a time, any other
+;; result is saved as a file (shorten-result in (agent context)).
+(define large-result-tokens (make-parameter 2000))
+
+(define (integer-argument args name)
+  "Argument NAME of ARGS as an integer, #f when it is not given. A model
+may write it as a string."
+  (let* ((v (assoc-ref args name))
+         (n (if (string? v) (string->number (string-trim-both v)) v)))
+    (cond ((or (not v) (eq? v 'null) (equal? v "")) #f)
+          ((and (real? n) (integer? n)) (inexact->exact n))
+          (else (tool-error "~a must be a whole number." name)))))
+
+(define (page-text text offset limit)
+  "TEXT from line OFFSET (from 1) on, at most LIMIT lines and never more
+than a large result; #f for either: from the start, as far as it goes. When
+that is not the whole text a last line says which lines these are and how
+to read on."
+  (let ((most (* 4 (large-result-tokens))))
+    (if (and (not offset) (not limit) (<= (string-length text) most))
+        text
+        (let* ((lines (string-split (if (string-suffix? "\n" text) (string-drop-right text 1) text)
+                                    #\newline))
+               (total (length lines))
+               (first (max 1 (or offset 1)))
+               (rest (if (> first total)
+                         (tool-error "offset ~a is after the end: the text has ~a lines." first total)
+                         (list-tail lines (1- first))))
+               (rest (if limit (list-head rest (min (max 1 limit) (length rest))) rest))
+               ;; Room for the last line.
+               (room (max 1 (- most 200))))
+          ;; Whole lines, as many as fit.
+          (let loop ((n 0) (size 0) (ls rest))
+            (if (and (pair? ls) (<= (+ size (string-length (car ls)) 1) room))
+                (loop (1+ n) (+ size (string-length (car ls)) 1) (cdr ls))
+                (let* ((cut? (and (zero? n) (pair? ls))) ; one line longer than a page
+                       (n (if cut? 1 n))
+                       (end (+ first n -1)))
+                  (string-append
+                   (if cut?
+                       (string-append (substring (car rest) 0 room)
+                                      (format #f "\n[line ~a is cut off; it has ~a characters]"
+                                              first (string-length (car rest))))
+                       (string-join (list-head rest n) "\n"))
+                   (cond ((< end total)
+                          (format #f "\n[lines ~a-~a of ~a; read on with offset ~a]" first end total (1+ end)))
+                         ((> first 1) (format #f "\n[lines ~a-~a of ~a]" first end total))
+                         (else ""))))))))))
+
 ;;; Tools from Hubert
 
 (define (string-params params)
@@ -100,6 +153,19 @@ errors go back to the model as text, so it can correct itself."
         ((eq? v 'null) "")
         (else (scm->json-string v))))
 
+;; Hubert's read-file gives the whole text of a buffer or file. The harness
+;; hands it to the model a page at a time, so the tool gets two arguments
+;; more here; Hubert still checks and answers every call.
+(define (paged? name params)
+  (and (string=? name "read-file") (equal? params '("path"))))
+
+(define page-params
+  '((offset . ((type . "integer") (description . "first line to read, from 1")))
+    (limit . ((type . "integer") (description . "number of lines")))))
+
+(define page-doc
+  " A long file comes a page at a time; its last line then says how to read on: call again with OFFSET (first line, from 1), and LIMIT (number of lines) for fewer.")
+
 (define (use-remote-tools! specs call)
   "Replace the tools with SPECS, a list of (name doc (param ...)) from
 Hubert, in their order, followed by the tools defined with #:keep?.
@@ -111,13 +177,24 @@ Hubert, in their order, followed by the tools defined with #:keep?.
          (reverse
           (map (match-lambda
                  ((name doc params)
-                  (make-tool name doc (string-params params)
-                             (lambda (args)
-                               (match (call name (map (lambda (a) (cons (car a) (argument->string (cdr a))))
-                                                      args))
-                                 (('ok . text) text)
-                                 (('error . text) (cons 'error text))))
-                             #f)))
+                  (let* ((run (lambda (args)
+                                (match (call name (map (lambda (a) (cons (car a) (argument->string (cdr a))))
+                                                       args))
+                                  (('ok . text) text)
+                                  (('error . text) (cons 'error text)))))
+                         (schema (string-params params)))
+                    (if (paged? name params)
+                        (make-tool name (string-append doc page-doc)
+                                   `((type . "object")
+                                     (properties . ,(append (assq-ref schema 'properties) page-params))
+                                     (required . ,(assq-ref schema 'required)))
+                                   (lambda (args)
+                                     (let* ((offset (integer-argument args "offset"))
+                                            (limit (integer-argument args "limit"))
+                                            (r (run (filter (lambda (a) (equal? (car a) "path")) args))))
+                                       (if (string? r) (page-text r offset limit) r)))
+                                   #f)
+                        (make-tool name doc schema run #f)))))
                specs)))))
 
 ;;; Paths
@@ -159,7 +236,7 @@ and private folders in a chat that is not private."
     (if (or (not v) (eq? v 'null)) default v)))
 
 (define-tool "read_file"
-  "Read a text file. PATH is absolute, relative to the current folder, or starts with ~/. OFFSET (first line, from 1) and LIMIT (number of lines) read part of a long file."
+  "Read a text file. PATH is absolute, relative to the current folder, or starts with ~/. OFFSET (first line, from 1) and LIMIT (number of lines) read part of a long file; a page that is not the whole file ends with a line that says how to read on."
   '((type . "object")
     (properties . ((path . ((type . "string")))
                    (offset . ((type . "integer")))
@@ -169,21 +246,12 @@ and private folders in a chat that is not private."
     (let* ((path (arg args "path" #f))
            (_ (unless (string? path) (tool-error "path is missing")))
            (file (expand path))
-           (offset (max 1 (arg args "offset" 1)))
-           (limit (arg args "limit" #f)))
+           (offset (integer-argument args "offset"))
+           (limit (integer-argument args "limit")))
       (when (blocked-path? file)
         (tool-error "~a is not available." path))
       (unless (file-exists? file)
         (tool-error "~a does not exist." path))
       (when (file-is-directory? file)
         (tool-error "~a is a folder." path))
-      (let* ((lines (read-lines file))
-             (total (length lines))
-             (from (min (1- offset) total))
-             (part (list-head (list-tail lines from)
-                              (if limit (min limit (- total from)) (- total from)))))
-        (string-append
-         (string-join part "\n")
-         (if (or (> from 0) (< (+ from (length part)) total))
-             (format #f "\n[lines ~a-~a of ~a]" (1+ from) (+ from (length part)) total)
-             ""))))))
+      (page-text (string-join (read-lines file) "\n") offset limit))))

@@ -7,6 +7,7 @@
              (srfi srfi-1)
              (ice-9 match)
              (ice-9 rdelim)
+             (ice-9 regex)
              (json)
              (agent store)
              (agent tools)
@@ -115,11 +116,48 @@
 
 ;;; read_file
 
+(define (long-text n) (string-concatenate (map (lambda (i) (format #f "line ~a of a long file\n" i)) (iota n 1))))
+
+(define (read-on read)
+  "Every line a model gets that reads (READ offset) and follows each
+page's last line."
+  (let loop ((offset #f) (acc '()) (pages 0))
+    (let* ((page (read offset))
+           (ls (string-split page #\newline))
+           (m (string-match "read on with offset ([0-9]+)\\]$" (last ls)))
+           (acc (append acc (if (string-prefix? "[lines " (last ls)) (drop-right ls 1) ls))))
+      (when (> (string-length page) (* 4 (large-result-tokens)))
+        (error "a page over the limit" (string-length page)))
+      (if (and m (< pages 50))
+          (loop (string->number (match:substring m 1)) acc (1+ pages))
+          acc))))
+
+(test-group "a page of a text"
+  (test-equal "a short text is left as it is" "a\nb\n" (page-text "a\nb\n" #f #f))
+  (test-equal "so is an empty one" "" (page-text "" #f #f))
+  (test-equal "some of its lines" "b\n[lines 2-2 of 3; read on with offset 3]" (page-text "a\nb\nc\n" 2 1))
+  (test-equal "to the end" "b\nc\n[lines 2-3 of 3]" (page-text "a\nb\nc\n" 2 #f))
+  (test-equal "after the end is an error" 'error
+    (catch #t (lambda () (page-text "a\nb\n" 3 #f)) (const 'error)))
+  (test-equal "reading on gives every line once"
+    (string-split (string-trim-right (long-text 2000)) #\newline)
+    (read-on (lambda (offset) (page-text (long-text 2000) offset #f))))
+  (test-assert "a limit that is too large is a page"
+    (<= (string-length (page-text (long-text 2000) 1 5000)) 8000))
+  (let ((page (page-text (string-append (make-string 9000 #\x) "\nend\n") #f #f)))
+    (test-assert "a line longer than a page is cut off, and says so"
+      (string-contains page "[line 1 is cut off; it has 9000 characters]"))
+    (test-assert "and the next one can be read" (string-contains page "read on with offset 2"))))
+
 (test-group "read_file"
   (test-equal "reads a file" '(ok . "Hello from the test file.\nSecond line.")
     (call-tool "read_file" (scm->json-string `((path . ,hello)))))
   (test-equal "reads part of a file" '(ok . "Second line.\n[lines 2-2 of 2]")
     (call-tool "read_file" (scm->json-string `((path . ,hello) (offset . 2) (limit . 1)))))
+  (test-equal "numbers may come as strings" '(ok . "Second line.\n[lines 2-2 of 2]")
+    (call-tool "read_file" (scm->json-string `((path . ,hello) (offset . "2")))))
+  (test-equal "but must be numbers" 'error
+    (car (call-tool "read_file" (scm->json-string `((path . ,hello) (offset . "two"))))))
   (test-equal "a missing file is an error for the model"
     'error (car (call-tool "read_file" "{\"path\":\"/nonexistent/file\"}")))
   (test-equal "a missing tool is an error for the model"
@@ -283,11 +321,22 @@
             (add-user-message! chat "Read big.txt")
             (run-turn chat)
             (let ((sent (assoc-ref (car (outputs (second (requests)))) "output")))
-              (test-assert "the model gets the first lines" (string-prefix? "line 0 of" sent))
-              (test-assert "and the path" (string-contains sent "results/big1.txt"))
-              (test-assert "not the rest" (< (string-length sent) 4000))
-              (test-assert "the whole result is saved"
-                (file-exists? (string-append (chat-notebook chat) "/results/big1.txt"))))))))))
+              (test-assert "a long file: the model gets the first page" (string-prefix? "line 0 of" sent))
+              (test-assert "and how to read on"
+                (string-match "\\[lines 1-[0-9]+ of 2000; read on with offset [0-9]+\\]$" sent))
+              (test-assert "not the rest" (<= (string-length sent) 8000))
+              (test-assert "the file is not saved again"
+                (not (file-exists? (string-append (chat-notebook chat) "/results/big1.txt")))))))))
+    (let* ((notebook (dirname (fresh-chat-file)))
+           (short (shorten-result (long-text 2000) notebook "r1"))
+           (m (string-match "the whole result is in (.*): read on there with offset ([0-9]+)\\]$" short)))
+      (test-assert "any other long result: its first lines" (string-prefix? "line 1 of" short))
+      (test-assert "not the rest" (< (string-length short) 4200))
+      (test-equal "the whole result is saved" (long-text 2000) (read-text (match:substring m 1)))
+      (test-equal "and is read on from the next line"
+        (string-append "line " (match:substring m 2) " of a long file")
+        (car (string-split (page-text (read-text (match:substring m 1)) (string->number (match:substring m 2)) #f)
+                           #\newline))))))
 
 ;;; Chat Completions (RedPill, Z.ai)
 
@@ -408,12 +457,38 @@
             (test-equal "Hubert's tools are offered, in order, then the notebook's"
               '("eval-scheme" "read-file" "edit-notebook" "leave-note" "start-job")
               (map (lambda (t) (assoc-ref t "name")) (vector->list (assoc-ref first-request "tools"))))
+            (test-equal "read-file can start at a line" '("limit" "offset" "path")
+              (sort (map car (assoc-ref (assoc-ref (vector-ref (assoc-ref first-request "tools") 1) "parameters")
+                                        "properties"))
+                    string<?))
             (test-equal "with string parameters" #("code")
               (assoc-ref (assoc-ref (vector-ref (assoc-ref first-request "tools") 0) "parameters")
                          "required")))
           (test-equal "Hubert's result goes to the model" "(\"Moving the picker to Guile\")"
             (assoc-ref (car (outputs (second (requests)))) "output"))
           (close-port port))))))
+
+;; Hubert's read-file answers with the whole text, whatever its version.
+(test-group "paging Hubert's read-file"
+  (let ((asked '())
+        (terminal-tools (all-tools)))
+    (use-remote-tools! '(("read-file" "Read PATH." ("path")) ("propose-edit" "Edit." ("path" "old" "new")))
+                       (lambda (name args)
+                         (set! asked (cons args asked))
+                         (if (equal? args '(("path" . "gone")))
+                             '(error . "no such file")
+                             (cons 'ok (long-text 1000)))))
+    (test-equal "every line can be read"
+      (string-split (string-trim-right (long-text 1000)) #\newline)
+      (read-on (lambda (offset)
+                 (cdr (call-tool "read-file" (scm->json-string `((path . "x") ,@(if offset `((offset . ,offset)) '()))))))))
+    (test-assert "Hubert is only asked for the path" (every (lambda (a) (equal? a '(("path" . "x")))) asked))
+    (test-equal "its errors stay errors" '(error . "Error: no such file")
+      (call-tool "read-file" "{\"path\":\"gone\",\"offset\":5}"))
+    (test-assert "the description says how"
+      (string-contains (second (first (tool-schemas))) "OFFSET"))
+    (test-equal "other tools are as Hubert says" "Edit." (second (second (tool-schemas))))
+    (set! (@@ (agent tools) tools) (reverse terminal-tools))))
 
 ;;; Stopping
 

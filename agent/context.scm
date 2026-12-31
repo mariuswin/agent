@@ -19,7 +19,6 @@
             build-context
             message-context
             editor-context->text
-            large-result-tokens
             shorten-result))
 
 (define instructions
@@ -102,10 +101,9 @@ the selection, the open buffers, and notes on what happened meanwhile
   "The context that goes with a new user message outside the editor."
   (editor-context->text '() #:folder folder))
 
-;; A tool result over this many tokens (about four characters each) is
-;; saved as a file; the model gets its first lines and the path.
-(define large-result-tokens (make-parameter 2000))
-
+;; A tool result over (large-result-tokens) is saved as a file; the model
+;; gets its first lines, the path, and the line to read on from. (A file
+;; that is read comes a page at a time and is never over it: page-text.)
 (define (shorten-result text notebook id)
   (if (<= (string-length text) (* 4 (large-result-tokens)))
       text
@@ -117,5 +115,8 @@ the selection, the open buffers, and notes on what happened meanwhile
                             (substring head-text 0 4000)
                             head-text)))
         (string-append head-text
-                       (format #f "\n[~a characters in all; the whole result is in ~a]"
-                               (string-length text) file)))))
+                       (format #f "\n[~a characters in all; the whole result is in ~a: read on there with offset ~a]"
+                               (string-length text) file
+                               ;; A last line cut in the middle is read again.
+                               (+ (string-count head-text #\newline)
+                                  (if (= (string-length head-text) (string-length (string-join head "\n"))) 2 1)))))))
