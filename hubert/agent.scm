@@ -325,6 +325,11 @@ was running continues from its saved chat when you ask again."
     (agent-write note))
   (agent-prompt!))
 
+(define (agent-propose path old new)
+  ;; Hubert asks first when the change gives the agent more to do (#:ai);
+  ;; an older one only proposes.
+  ((if (defined? 'propose-for-agent) propose-for-agent propose) path old new))
+
 (define (agent-event datum)
   (case (car datum)
     ((text)
@@ -372,7 +377,7 @@ was running continues from its saved chat when you ask again."
             (changes (caddr datum))
             (skipped (cadddr datum))
             (failures (filter-map (lambda (c)
-                                    (let ((r (propose (car c) (cadr c) (caddr c))))
+                                    (let ((r (agent-propose (car c) (cadr c) (caddr c))))
                                       (and (string? r) (format "~a: ~a" (abbreviate (car c)) r))))
                                   changes)))
        (agent-send (list 'job-accepted dir failures))

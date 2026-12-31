@@ -37,7 +37,9 @@ The agent's edits arrive as proposals in the buffer: the new text marked,
 the old text struck through below it. Ctrl+Enter in one accepts it,
 `reject-proposal` puts the old text back, `next-proposal` finds the
 next. You may change a proposal before you accept it. After accepting,
-one undo takes the whole change back. The agent hears your answers, and
+one undo takes the whole change back. A change that would give the agent more to do
+(an `#:ai` in your configuration) is asked for in a dialog of its own first,
+also when it comes from a job. The agent hears your answers, and
 what you changed, with your next message.
 
 ## The tools

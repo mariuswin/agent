@@ -180,6 +180,11 @@
                     (if (string=? old "missing") "OLD does not occur" 1)))
     (agent-event '(proposals "/j" (("/p/a" "x" "y") ("/p/b" "missing" "z")) ("delete c by hand")))
     (test-equal "accepting proposes each change" '("/p/b" "/p/a") proposed)
+    (let ((by '()))
+      (module-define! (current-module) 'propose-for-agent (lambda (path old new) (set! by (cons path by)) 1))
+      (agent-event '(proposals "/j" (("/p/c" "x" "y")) ()))
+      (test-equal "through Hubert's question about #:ai" '("/p/c") by)
+      (set! sent (cdr sent)))
     (test-equal "and says which did not fit" '(job-accepted "/j" ("/p/b: OLD does not occur"))
       (car sent))))
 
