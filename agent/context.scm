@@ -1,7 +1,7 @@
 ;;; (agent context): what is sent to the model, in a fixed order so the
 ;;; provider's prompt cache can reuse the beginning of every request:
 ;;;
-;;;   1. instructions
+;;;   1. instructions, the general ones and those of AGENT_INSTRUCTIONS
 ;;;   2. tools, always in the same order
 ;;;   3. the brief as it was when the chat started   (step 5)
 ;;;   4. the chat, only ever added to
@@ -13,6 +13,7 @@
 (define-module (agent context)
   #:use-module (agent store)
   #:use-module (agent tools)
+  #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
   #:export (instructions
             build-context
@@ -27,13 +28,22 @@
 
 Each folder has a notebook. Its brief.org is your memory for the folder: what matters now, one page at most. When a piece of work is finished, or something was decided, update the brief with edit-notebook (keep the user's wording, change only what is out of date, drop old items). tasks.org holds the folder's tasks; mark them done there when they are. leave-note tells another project's chat something it should know. For a detail the brief does not have, search the old chats in the notebook's old/ folder."))
 
+;; The file named by AGENT_INSTRUCTIONS (Hubert's agent-instructions):
+;; what every chat should know about this machine or its user.
+(define (more-instructions)
+  (let ((file (getenv "AGENT_INSTRUCTIONS")))
+    (if (and file (not (string-null? file)) (file-exists? file))
+        (string-append "\n\n" (string-trim-right (call-with-input-file file get-string-all #:encoding "UTF-8")))
+        "")))
+
 (define (build-context messages)
   "The request for MESSAGES: (instructions tools messages). The brief a
 chat started with (its first message) follows the instructions."
-  (let ((briefs (filter (lambda (m) (eq? (message-role m) 'brief)) messages)))
+  (let ((briefs (filter (lambda (m) (eq? (message-role m) 'brief)) messages))
+        (instructions (string-append (instructions) (more-instructions))))
     (list (if (null? briefs)
-              (instructions)
-              (string-append (instructions) "\n\n"
+              instructions
+              (string-append instructions "\n\n"
                              (string-join (map (lambda (m) (message-ref m 'text)) briefs)
                                           "\n\n")))
           (tool-schemas)

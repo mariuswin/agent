@@ -47,6 +47,11 @@ raise it. #f: no limit.")
   "A file of prices for models the harness has none for: lines of
 (\"provider/model\" input cached-input output), dollars per million tokens.")
 
+(define-option agent-instructions #f
+  "A file of instructions every chat gets besides the general ones: what the
+assistant should know about this machine, or how you like its answers. #f:
+none. Takes effect at agent-restart.")
+
 (define agent-private-folders '())
 
 (define (private! . folders)
@@ -65,6 +70,9 @@ what is in them stays out of other chats. Takes effect at agent-restart."
        (list (format "AGENT_MONTHLY_LIMIT=~a" (option 'agent-monthly-limit)))
        '())
    (if (option 'agent-prices) (list (string-append "AGENT_PRICES=" (expand-home (option 'agent-prices)))) '())
+   (if (option 'agent-instructions)
+       (list (string-append "AGENT_INSTRUCTIONS=" (expand-home (option 'agent-instructions))))
+       '())
    ;; An installed harness (Schemium's schemer package), else this
    ;; repository through Nix.
    (if (search-path (parse-path (or (getenv "PATH") "")) "schemer")

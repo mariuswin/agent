@@ -17,7 +17,7 @@
 ;;; names (#+MODEL:), else AGENT_MODEL ("provider/model", see
 ;;; agent/providers.scm), else AGENT_PROVIDER's default. Other settings:
 ;;; AGENT_BASE_URL, AGENT_CHATS, AGENT_PRIVATE, AGENT_TRUSTED_MODEL,
-;;; AGENT_MONTHLY_LIMIT, AGENT_PRICES. A provider's key comes from passage
+;;; AGENT_MONTHLY_LIMIT, AGENT_PRICES, AGENT_INSTRUCTIONS. A provider's key comes from passage
 ;;; (~/pass/api/PROVIDER.age), its variable (OPENAI_API_KEY, ...) or the
 ;;; Secret Service (KeePassXC: service=pi, provider=NAME). It is read the
 ;;; first time it is needed and never written anywhere.

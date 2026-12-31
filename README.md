@@ -85,6 +85,7 @@ AGENT_PROVIDER=redpill bin/agent "..."
 | `AGENT_PRIVATE` | Private folders, separated by colons |
 | `AGENT_MONTHLY_LIMIT` | Dollars a month |
 | `AGENT_PRICES` | A file of `("provider/model" input cached output)` lines, dollars per million tokens |
+| `AGENT_INSTRUCTIONS` | A file of instructions every chat gets besides the general ones (in Hubert: `agent-instructions`) |
 | `AGENT_BASE_URL`, `OLLAMA_BASE_URL`, ... | Another endpoint, for all providers or one |
 | `AGENT_CHATS` | Another place for the notebooks than `~/chats` |
 

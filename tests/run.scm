@@ -648,6 +648,17 @@
                                           (string-contains (model-error-message (car args)) "monthly limit")))))
             (test-equal "nothing more was sent" 1 (length (requests)))))))))
 
+(test-group "instructions from a file"
+  (let ((file (home-path "more.md")))
+    (call-with-output-file file (lambda (port) (display "This machine is a test.\n" port)))
+    (setenv "AGENT_INSTRUCTIONS" file)
+    (test-equal "they follow the general ones"
+      (string-append (instructions) "\n\nThis machine is a test.")
+      (first (build-context '())))
+    (setenv "AGENT_INSTRUCTIONS" (home-path "missing.md"))
+    (test-equal "a missing file changes nothing" (instructions) (first (build-context '())))
+    (unsetenv "AGENT_INSTRUCTIONS")))
+
 (test-group "a chat starts from the brief"
   (parameterize ((retry-delays '(0 0 0)))
     (with-mock (list (text-reply "Hello."))
