@@ -3,8 +3,7 @@
 - The user's spec is `Agent spec one assistant, a brief per folder/Agent
   spec one assistant, a brief per folder.md` (with its image). Change it
   only where the user decided otherwise (e.g. brief.org instead of
-  brief.md); other decisions go into the README's "Decisions" section,
-  briefly. Work follows the spec's build order (the user moved jobs up).
+  brief.md); other decisions go into docs/decisions.md, briefly. Work follows the spec's build order (the user moved jobs up).
 - The harness is our own Guile program (modules under `agent/`), in its
   own process, started by Hubert later. It does not depend on Pi; Pi is
   only a reference for streaming, retries and loop limits.

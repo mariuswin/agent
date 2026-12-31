@@ -1,0 +1,30 @@
+# Development
+
+## Layout
+
+| File | Job |
+| --- | --- |
+| `agent/loop.scm` | The loop, stopping and steering |
+| `agent/model.scm` | One adapter per API, retries |
+| `agent/http.scm` | A streaming HTTPS POST read as server-sent events, with a watchdog |
+| `agent/context.scm` | What is sent, in a fixed order; large results saved as files |
+| `agent/store.scm` | Which notebook a folder uses; chats, one message per line |
+| `agent/notebook.scm` | Briefs, tasks, the inbox, the notebook's tools, the git history |
+| `agent/providers.scm` | Models by name, keys, prices |
+| `agent/costs.scm` | The cost of each request, the monthly limit |
+| `agent/import.scm` | The one-time import from pi-one |
+| `agent/jobs.scm` | Background jobs: the copy, the sandbox, the report, the diff as proposals |
+| `agent/tools.scm` | The tools: Hubert's commands in Hubert, `read_file` in a terminal |
+| `agent/serve.scm` | The harness as Hubert's child process: Scheme data on stdin and stdout |
+| `hubert/agent.scm` | Hubert's side: the `*agent*` page, its commands, and passing the agent's calls to `ai-call` |
+
+## Tests
+
+```sh
+nix develop -c make check
+```
+
+They run the loop against a small mock server, dropped and stalled
+connections included, with stand-ins for passage and KeePassXC.
+`tests/hubert.scm` loads `hubert/agent.scm` into Hubert's own Scheme
+(from `~/Sync/Code/hubert`, or `HUBERT`) with the editor played by stubs.

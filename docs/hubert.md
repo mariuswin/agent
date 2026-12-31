@@ -1,0 +1,51 @@
+# Schemer in Hubert
+
+In `~/.config/hubert/init.scm`:
+
+```scheme
+(load "/path/to/schemer/hubert/agent.scm")
+(set-option! 'agent-model "zai/glm-5.1")     ; where a brief names no model
+(set-option! 'agent-monthly-limit 50)        ; dollars; #f for none
+(private! "~/Phone" "~/Sync/Mail")           ; only the trusted model there
+(bind! global-map "Alt+KeyA" 'agent-ask)
+(set-status-line! 'text '(modified name) '(agent position))
+```
+
+On [Schemium](https://github.com/mariuswin/schemium) the harness is the
+package `schemer` and its config loads `agent.scm` already; Hubert starts
+`schemer --serve` when it is on `PATH`, else `nix run` on this repository.
+
+The chat is the page `*agent*`. Write after the last `>` and send with
+Ctrl+Enter; the answer streams in below. Earlier questions and answers
+are protected, and what you write while it answers stays under the
+answer. Alt+A from your code turns to the page and notes your selection,
+which goes with the next question. The page is Markdown, rendered as your
+`.md` files are (Hubert's `render-markup`, on in the paper flavour):
+tables, formulas, code and headings. A tool call is one line, the tool and
+the file it works on; the chat's file has it in full. `agent-show` turns to the page,
+`agent-restart` ends the harness (options take effect when it starts
+again). The status segment `agent` shows the folder's model, the size and
+cost of its chat, the month against the limit, running jobs, and `agent…`
+while it works; it follows the file or folder you look at at once. `agent-model` sets the folder's model, `agent-notebook`
+shows the folder's notebook in the file browser, `agent-start-job` and
+`agent-accept-job` start and take background jobs, and `(q 'brief "word")`
+searches the briefs of all folders. Escape on the page (or `agent-stop` anywhere) stops
+a running turn.
+
+The agent's edits arrive as proposals in the buffer: the new text marked,
+the old text struck through below it. Ctrl+Enter in one accepts it,
+`reject-proposal` puts the old text back, `next-proposal` finds the
+next. You may change a proposal before you accept it. After accepting,
+one undo takes the whole change back. The agent hears your answers, and
+what you changed, with your next message.
+
+## The tools
+
+In Hubert the tools are Hubert's commands with `#:ai`, checked by Hubert on
+every call: `eval-scheme` runs a short Guile program with `q` in Guile's
+sandbox, `read-file` reads a buffer with your unsaved text, `propose-edit`
+changes a buffer as a proposal you answer. It finds your notes and cannot
+find a password. Its cursor shows in its own colour where it reads and
+writes.
+
+The loop retries lost connections and continues after a crash.
