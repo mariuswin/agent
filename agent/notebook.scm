@@ -124,11 +124,12 @@ TEXT, or #f."
 (define skipped-folders '("old" "jobs" "results" "costs" ".git"))
 
 (define (notebooks)
-  "Every notebook under ~/chats: the folders with a brief or a chat."
+  "Every notebook under ~/chats: the folders with a brief, a chat or jobs."
   (let ((out '()))
     (let walk ((dir (chats-folder)) (depth 0))
       (when (or (file-exists? (string-append dir "/brief.org"))
-                (file-exists? (string-append dir "/current.scm")))
+                (file-exists? (string-append dir "/current.scm"))
+                (file-exists? (string-append dir "/jobs")))
         (set! out (cons dir out)))
       (when (< depth 8)
         (for-each

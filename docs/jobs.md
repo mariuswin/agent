@@ -39,9 +39,13 @@ check (or none).
   restarts; the status line counts running jobs and a message says when
   one ends.
 - **Taking it:** `agent-accept-job` in its folder (or anywhere in the
-  project, for the newest) turns the diff into proposals in your buffers,
+  project, for the newest that is done or was stopped) turns the diff into proposals in your buffers,
   which you accept or reject one by one. A change whose text you changed
   meanwhile does not fit and is named; deleted and binary files are left
   to you. Edit `diff.patch` first to take less. One line goes into the
   brief.
+- **If it dies** (a crash, the machine goes off) the harness notices, at
+  the latest when it starts next: the job is `failed`, its report says so,
+  and what it had changed is its diff. Take it with `agent-accept-job` from
+  inside its folder. It does not start again by itself.
 - **Limits:** three jobs at once; a job cannot start another.

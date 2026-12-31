@@ -294,9 +294,9 @@ at the end and its result is in the report; leave it empty for none."
                         (list (cons 'editor editor))))))
 
 (define-command (agent-accept-job)
-  "Take a finished job: its changes become proposals in your buffers, to
-accept or reject one by one. The job is the one whose folder you are in,
-else this folder's newest. Edit its diff.patch first to take less."
+  "Take a finished or stopped job: its changes become proposals in your
+buffers, to accept or reject one by one. The job is the one whose folder
+you are in, else this folder's newest. Edit its diff.patch first to take less."
   (agent-send (list 'accept-job (cons 'editor (editor-context)))))
 
 (define-command (agent-restart)

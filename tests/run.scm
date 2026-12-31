@@ -1042,6 +1042,70 @@ its folder and the requests."
     (test-equal "a check is one line" 'error
       (catch #t (lambda () (start-job! notebook "x" #:check "a\nb")) (const 'error)))))
 
+(test-group "a job that is stopped or dies"
+  (let* ((project (home-path "code/kappa"))
+         (notebook (chats-path "code/kappa"))
+         (edit (call-reply "edit-file" '((path . "a.txt") (old . "one") (new . "two"))))
+         (nobody 4194305)               ; over the largest pid
+         (diff (lambda (dir) (map car (parse-diff (read-text (string-append dir "/diff.patch")))))))
+    (mkdir-p project)
+    (sh project "git init -q . && echo one > a.txt && git add . && git commit -q -m first")
+    (let-values (((dir requests)
+                  (run-test-job notebook (list edit (stall-reply '() 3)) #:check "true"
+                                #:prepare (lambda (dir)
+                                            (let wait ((n 0))
+                                              (unless (or (> n 100) (string-contains (read-text (string-append dir "/chat.scm")) "Changed "))
+                                                (usleep 100000) (wait (1+ n))))
+                                            (test-equal "a running job cannot be taken" 'error
+                                              (catch #t (lambda () (job-proposals dir)) (const 'error)))
+                                            (write-text! (string-append dir "/stop") "")))))
+      (test-equal "a stopped job" "stopped, check not run" (job-outcome dir))
+      (test-equal "keeps its diff" '("a.txt") (diff dir))
+      (test-equal "and is offered" dir (newest-done-job notebook))
+      (let-values (((proposals skipped) (job-proposals dir)))
+        (test-equal "with its change" 1 (length proposals))
+        (test-assert "and a word of care" (string-contains (first skipped) "stopped")))
+      (accept-job! dir '()))
+    ;; A job as a crash leaves it.
+    (let* ((dir (string-append notebook "/jobs/20260101-000000-dead"))
+           (work ((@@ (agent jobs) work-folder) "20260101-000000-dead"))
+           (base ((@@ (agent jobs) make-copy!) project work)))
+      (define (write-job! pid)
+        (write-text! (string-append dir "/job.org")
+                     (string-append "#+TITLE: Dead\n#+STATE: running\n#+FOLDER: " project "\n#+WORK: " work "\n#+BASE: " base
+                                    "\n#+CHECK: \n" (if pid (format #f "#+PID: ~a\n" pid) "") "* Task\nx\n")))
+      (write-job! #f)
+      (test-assert "one that is just starting is not dead" (not (job-dead? dir)))
+      (utime (string-append dir "/job.org") 1000000000 1000000000)
+      (test-assert "one that never started is" (job-dead? dir))
+      (write-job! (getpid))
+      (test-assert "another program with its number is not the job" (job-dead? dir))
+      (write-job! nobody)
+      (write-text! (string-append work "/a.txt") "half done\n")
+      (write-text! (string-append work "/.git/index.lock") "")
+      (append-message! (string-append dir "/chat.scm") (make-message 'assistant '((text . "Halfway."))))
+      (let ((port (open-pipe* OPEN_BOTH "timeout" "20" "guile" "--no-auto-compile" "-L" (getcwd) "-e" "main" "-s" "bin/agent" "--serve")))
+        (test-equal "the harness says so when it starts" `(job-done ,dir "failed" "Dead")
+          (let ((line (read-line port))) (and (string? line) (call-with-input-string line read))))
+        (close-port port))
+      (test-equal "it failed" "failed" (job-state dir))
+      (test-equal "its diff is kept" '("a.txt") (diff dir))
+      (test-assert "the report says what happened"
+        (let ((r (read-text (string-append dir "/report.org"))))
+          (and (string-contains r "ended before it was done") (string-contains r "Halfway."))))
+      (test-assert "its copy is gone" (not (file-exists? work)))
+      (test-equal "it is not offered as a finished one" #f (newest-done-job notebook))
+      (settle-dead-job! dir)
+      (test-equal "nothing happens to it twice" '("a.txt") (diff dir)))
+    ;; Its copy is gone too: nothing to make a diff of.
+    (let ((dir (string-append notebook "/jobs/20260101-000001-gone")))
+      (write-text! (string-append dir "/job.org")
+                   (format #f "#+TITLE: Gone\n#+STATE: running\n#+FOLDER: ~a\n#+WORK: ~a/nope\n#+BASE: abc\n#+PID: ~a\n* Task\nx\n" project tmp nobody))
+      (settle-dead-job! dir)
+      (test-assert "a job without its copy fails and says so"
+        (and (string=? "failed" (job-state dir))
+             (string-contains (read-text (string-append dir "/report.org")) "could not be made"))))))
+
 (test-group "the sandbox"
   (let* ((work (home-path "work"))
          (store "/gnu/store")

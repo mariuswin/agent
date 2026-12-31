@@ -48,7 +48,8 @@
   #:use-module (srfi srfi-11)
   #:export (agent-script max-jobs job-budget job-max-tokens job-max-calls
             in-job?
-            start-job! run-job! job-running? running-jobs all-jobs
+            start-job! run-job! job-running? running-jobs open-jobs all-jobs
+            job-dead? settle-dead-job!
             job-outcome max-repairs test-files
             job-state job-title job-folder job-dir-of newest-done-job
             parse-diff job-proposals accept-job!
@@ -87,15 +88,29 @@
                            (string-append (substring text 0 i) "\n" line (substring text i))
                            (string-append text line "\n")))))))
 
-(define (pid-alive? pid)
-  (and pid (false-if-exception (begin (kill pid 0) #t))))
+(define (job-process? pid dir)
+  ;; Whether PID is DIR's job: after a restart of the machine another
+  ;; program may have its number.
+  (let ((args (false-if-exception
+               (call-with-input-file (format #f "/proc/~a/cmdline" pid) get-string-all #:encoding "UTF-8"))))
+    (and (string? args) (string-contains args (basename dir)) #t)))
+
+(define (says-running? dir)
+  (and (file-exists? (job-file dir)) (string=? (job-state dir) "running")))
 
 (define (job-running? dir)
-  (and (file-exists? (job-file dir))
-       (string=? (job-state dir) "running")
+  (and (says-running? dir)
        (let ((pid (let ((p (job-ref dir "PID"))) (and p (string->number p)))))
-         ;; Not started yet, or its process is there.
-         (or (not pid) (pid-alive? pid)))))
+         (if pid
+             (job-process? pid dir)
+             ;; Its process is just starting, unless that was a while ago.
+             (let ((st (false-if-exception (stat (job-file dir)))))
+               (and st (< (- (current-time) (stat:mtime st)) 60)))))))
+
+(define (job-dead? dir)
+  "Whether job DIR's process ended without saying how."
+  ;; In this order: a job that ends writes its state, then goes.
+  (and (not (job-running? dir)) (says-running? dir)))
 
 (define (all-jobs)
   "Every job folder under ~/chats, oldest first."
@@ -110,6 +125,9 @@
    (lambda (a b) (string<? (basename a) (basename b)))))
 
 (define (running-jobs) (filter job-running? (all-jobs)))
+(define (open-jobs)
+  "The jobs that run, or died and nobody noticed yet."
+  (filter says-running? (all-jobs)))
 
 (define (job-dir-of path)
   "The job folder PATH is in (a folder or file under NOTEBOOK/jobs/ID), or #f."
@@ -119,7 +137,11 @@
          (match:substring m 1))))
 
 (define (newest-done-job notebook)
-  (let ((done (filter (lambda (d) (and (under? d notebook) (string=? (job-state d) "done")))
+  "The newest job of NOTEBOOK to take: done, or stopped with a change."
+  (let ((done (filter (lambda (d) (and (under? d notebook)
+                                       (or (string=? (job-state d) "done")
+                                           (and (string=? (job-state d) "stopped")
+                                                (not (string-null? (read-text (string-append d "/diff.patch"))))))))
                       (all-jobs))))
     (and (pair? done) (last done))))
 
@@ -647,6 +669,22 @@ state; the copy goes."
       (false-if-exception (run "rm" "-rf" work (environment-file work))))
     (commit-chats! (string-append "job " (basename dir) ": " state))))
 
+(define (settle-dead-job! dir)
+  "Job DIR died (a crash, the machine went off): it failed, and what it
+had changed until then is its diff. It does not start again by itself."
+  (when (job-dead? dir)
+    ;; First, so that a second harness leaves it alone.
+    (set-job-keyword! dir "STATE" "failed")
+    (let* ((said (find (lambda (m) (and (eq? (car m) 'assistant)
+                                        (let ((t (assq-ref (cdr m) 'text))) (and t (not (string-null? t))))))
+                       (reverse (load-messages (string-append dir "/chat.scm")))))
+           (log (string-trim-both (read-text (string-append dir "/log")))))
+      (finish-job! dir (job-ref dir "WORK") (job-ref dir "BASE") "failed"
+                   (string-append
+                    "The job's process ended before it was done. What it had changed until then is in the diff."
+                    (if said (string-append "\n\nThe last it said:\n" (assq-ref (cdr said) 'text)) "")
+                    (if (string-null? log) "" (string-append "\n\nThe end of its log:\n" (example (last-part log 1000)))))))))
+
 (define (job-ref* dir key)
   (or (false-if-exception (job-ref dir key)) "/"))
 
@@ -709,6 +747,8 @@ for what cannot be a proposal."
 (define (job-proposals dir)
   "What accepting job DIR proposes: ((path old new) ...) with absolute
 paths, and the changes that cannot be proposals, as text."
+  (when (says-running? dir)
+    (tool-error "the job ~a is still running" (job-title dir)))
   (let* ((folder (job-folder dir))
          (changes (parse-diff (read-text (string-append dir "/diff.patch")))))
     (values
@@ -716,11 +756,17 @@ paths, and the changes that cannot be proposals, as text."
                    ((path (? string? old) new) (list (string-append folder "/" path) old new))
                    (_ #f))
                  changes)
-     (filter-map (match-lambda
-                   ((path 'deleted) (format #f "delete ~a by hand" path))
-                   ((path 'binary) (format #f "~a is binary; take it from the diff by hand" path))
-                   (_ #f))
-                 changes))))
+     (append
+      ;; What to know before taking it.
+      (let ((outcome (job-outcome dir)))
+        (if (or (member (job-state dir) '("stopped" "failed")) (string-contains outcome "check failed"))
+            (list (string-append "careful, this job is not finished work: " outcome))
+            '()))
+      (filter-map (match-lambda
+                    ((path 'deleted) (format #f "delete ~a by hand" path))
+                    ((path 'binary) (format #f "~a is binary; take it from the diff by hand" path))
+                    (_ #f))
+                  changes)))))
 
 (define (accept-job! dir failures)
   "Note that job DIR was taken: its state, and one line in the brief."

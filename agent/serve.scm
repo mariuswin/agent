@@ -183,7 +183,7 @@
 (define watched (make-hash-table))      ; job folder -> #t while watched
 
 (define (watch-job! dir)
-  ;; Tell Hubert when the job ends.
+  ;; Tell Hubert when the job ends, or has died.
   (unless (hash-ref watched dir)
     (hash-set! watched dir #t)
     (call-with-new-thread
@@ -192,6 +192,10 @@
          (when (job-running? dir)
            (sleep 2)
            (loop)))
+       (catch #t
+         (lambda () (settle-dead-job! dir))
+         (lambda (key . args)
+           (format (current-error-port) "agent: a job that died: ~a ~s~%" key args)))
        (hash-remove! watched dir)
        (emit 'job-done dir (job-outcome dir) (job-title dir))
        (emit-status! (dirname (dirname dir)))))))
@@ -387,8 +391,8 @@
 
 (define (serve)
   "Read requests from stdin until it closes."
-  ;; Jobs that ran on while the harness was away.
-  (for-each watch-job! (false-if-exception (running-jobs)))
+  ;; Jobs that ran on, or died, while the harness was away.
+  (for-each watch-job! (or (false-if-exception (open-jobs)) '()))
   (let loop ()
     (let ((line (read-line)))
       (unless (eof-object? line)
