@@ -26,7 +26,8 @@ the file it works on; the chat's file has it in full. `agent-show` turns to the 
 `agent-restart` ends the harness (options take effect when it starts
 again). The status segment `agent` shows the folder's model, the size and
 cost of its chat, the month against the limit, running jobs, and `agent…`
-while it works; it follows the file or folder you look at at once. `agent-model` sets the folder's model, `agent-notebook`
+while it works; it follows the file or folder you look at at once. `agent-model` sets the folder's model, `agent-new-chat` archives
+the folder's chat and starts a new one from the brief, `agent-notebook`
 shows the folder's notebook in the file browser, `agent-start-job` and
 `agent-accept-job` start and take background jobs, and `(q 'brief "word")`
 searches the briefs of all folders. Escape on the page (or `agent-stop` anywhere) stops

@@ -31,6 +31,9 @@
 ;;; and messages sent meanwhile go into the chat without a new turn. The
 ;;; harness ends when stdin closes.
 ;;;
+;;; (new-chat (editor . CTX)) archives that chat now and starts a new one from
+;;; the brief, with none of its messages; (new-chat NOTEBOOK) says it is done.
+;;;
 ;;; The chat is the current chat of the notebook of the folder in CTX,
 ;;; on the model its brief names. (model ...) writes a model on the brief,
 ;;; (status ...) asks for the status line's numbers, (notebook ...) for
@@ -349,6 +352,41 @@
           (start-turn! text editor)
           (emit 'queued)))))
 
+(define (handle-new-chat! fields)
+  ;; The brief is brought up to date first, which asks the model: on a
+  ;; thread of its own, as a turn. A message sent meanwhile starts the new
+  ;; chat.
+  (let ((folder (editor-folder (or (assq-ref fields 'editor) '()))))
+    (if (with-mutex queue-lock
+          (or running? (begin (set! running? #t) #f)))
+        (emit 'note "a turn is running; stop it first")
+        (begin
+          (with-mutex answer-lock (set! stop-requested? #f))
+          (call-with-new-thread
+           (lambda ()
+             (catch #t
+               (lambda ()
+                 (let* ((notebook (notebook-folder folder))
+                        (old (open-chat (model-named (notebook-model-name notebook)) #:folder folder)))
+                   (wait-for-brief! old)
+                   (let ((new (archive-chat! (open-chat (chat-model old) #:file (chat-file old))
+                                             #:reason "The user starts a new chat")))
+                     (commit-chats! (string-append (notebook-name notebook) ": new chat"))
+                     (emit 'new-chat notebook)
+                     (emit-status! notebook)
+                     (let ((waiting (with-mutex queue-lock
+                                      (when (null? queue) (set! running? #f))
+                                      (pair? queue))))
+                       (when waiting
+                         (let ((messages (take-queue!)))
+                           (for-each (match-lambda ((text . editor) (add-message! new text editor))) messages)
+                           (run-turns! new (car (first messages)))))))))
+               (lambda (key . args)
+                 (with-mutex queue-lock (set! running? #f))
+                 (emit 'error (if (and (pair? args) (model-error? (car args)))
+                                  (model-error-message (car args))
+                                  (format #f "~a ~s" key args)))))))))))
+
 (define (handle-model! name fields)
   ;; (model NAME (editor . CTX)): the model of the folder's notebook.
   (let* ((editor (or (assq-ref fields 'editor) '()))
@@ -374,6 +412,7 @@
     (('result id status text) (deliver-answer! id (cons status text)))
     (('stop) (request-stop!))
     (('model name . fields) (handle-model! name fields))
+    (('new-chat . fields) (handle-new-chat! fields))
     (('job . fields) (handle-job! fields))
     (('accept-job . fields) (handle-accept-job! fields))
     (('job-accepted dir failures)

@@ -777,6 +777,41 @@ page's last line."
             (test-assert "with the brief as it is now"
               (string-contains (message-ref (car (chat-messages chat)) 'text) "its tests pass"))))))))
 
+(test-group "serve: a new chat"
+  (let* ((folder (home-path "code/lambda"))
+         (notebook (chats-path "code/lambda"))
+         (file (string-append notebook "/current.scm")))
+    (mkdir-p (string-append folder "/.git"))
+    (write-text! (brief-file notebook) "#+TITLE: lambda\n* State\nBegun.\n")
+    (append-message! file (make-message 'brief '((text . "Old brief."))))
+    (append-message! file (make-message 'user '((text . "Remember the word pineapple."))))
+    (append-message! file (make-message 'assistant '((text . "") (calls ((id . "r1") (name . "read_file") (args . "{}"))))))
+    (append-message! file (make-message 'tool '((id . "r1") (name . "read_file") (output . "x"))))
+    (append-message! file (make-message 'assistant '((text . "Yes."))))
+    (with-mock (list (call-reply "edit-notebook" '((file . "brief.org") (old . "Begun.") (new . "The word is known.")))
+                     (text-reply "Updated.")
+                     (text-reply "Hello."))
+      (lambda (url requests)
+        (let ((port (open-pipe* OPEN_BOTH "env" "OPENAI_API_KEY=test-key" "AGENT_PROVIDER=openai" (string-append "AGENT_BASE_URL=" url)
+                                "timeout" "20" "guile" "--no-auto-compile" "-L" (getcwd)
+                                "-e" "main" "-s" "bin/agent" "--serve")))
+          (define (send d) (write d port) (newline port) (force-output port))
+          (define (next)
+            (let ((line (read-line port))) (if (string? line) (call-with-input-string line read) '(ended))))
+          (send `(new-chat (editor (folder ,folder))))
+          (test-equal "it is done" `(new-chat ,notebook) (next))
+          (test-equal "and the status follows" 'status (car (next)))
+          (test-equal "the new chat has only the brief" '(brief) (map message-role (load-messages file)))
+          (test-assert "as it was just brought up to date"
+            (string-contains (message-ref (first (load-messages file)) 'text) "The word is known."))
+          (test-equal "the old one is kept" 1
+            (length (scandir (string-append notebook "/old") (lambda (f) (string-suffix? ".scm" f)))))
+          (send `(ask (text . "Hi") (editor (folder ,folder))))
+          (read-events port)
+          (test-equal "the next question goes without the old messages" 1
+            (length (input-items (third (requests)))))
+          (close-port port))))))
+
 (test-group "history"
   (commit-chats! "test: first")
   (test-assert "~/chats is a git repository" (file-exists? (chats-path ".git")))

@@ -270,6 +270,16 @@ selection."
 on the #+MODEL: line of its brief)."
   (agent-send (list 'model model (cons 'editor (editor-context)))))
 
+(define-command (agent-new-chat)
+  "Start a new chat in this folder: the brief is brought up to date, the
+chat goes to the notebook's old/ folder, and the next question starts from
+the brief alone."
+  (if agent-busy?
+      (message "Agent: a turn is running; stop it first (agent-stop)")
+      (begin
+        (message "Agent: starting a new chat")
+        (agent-send (list 'new-chat (cons 'editor (editor-context)))))))
+
 (define-command (agent-notebook)
   "Show this folder's notebook: brief.org, tasks.org, inbox.org, the chat,
 old chats and jobs."
@@ -347,6 +357,10 @@ was running continues from its saved chat when you ask again."
      (message "Agent: ~a" (cadr datum)))
     ((status) (set! agent-status (cdr datum)))
     ((chat) (set! agent-chat-private? (and (caddr datum) #t)))
+    ((new-chat)
+     (agent-page!)
+     (agent-end-turn! "[new chat, from the brief]")
+     (message "Agent: new chat"))
     ((note) (message "Agent: ~a" (cadr datum)))
     ((notebook) (open-folder (cadr datum)))
     ((job-done)

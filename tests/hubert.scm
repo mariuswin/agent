@@ -147,6 +147,19 @@
 (write-file (string-append home "/chats/code/alpha/jobs/20261229-1-fix/job.org")
             "#+TITLE: Fix the preview\n#+STATE: done\n#+FOLDER: /x\n* Task\nFix it.\n")
 
+(test-group "a new chat"
+  (define page "")
+  (set! output-append (lambda (name text) (set! page (string-append page text))))
+  (agent-new-chat)
+  (test-equal "asks the harness for one" 'new-chat (caar sent))
+  (set! agent-busy? #t)
+  (let ((before (length sent)))
+    (agent-new-chat)
+    (test-equal "not while a turn runs" before (length sent)))
+  (set! agent-busy? #f)
+  (agent-event '(new-chat "/n"))
+  (test-assert "the page shows where it starts" (string-suffix? "[new chat, from the brief]\n\n> " page)))
+
 (test-group "jobs"
   (test-equal "are a kind" '(("Fix the preview" . "done"))
     (map (lambda (r) (cons (title r) (record-ref r 'state))) (q 'job)))
