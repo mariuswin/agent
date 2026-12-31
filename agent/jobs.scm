@@ -9,11 +9,14 @@
 ;;;   diff.patch   the change, against the state you started it from
 ;;;   log          what its process wrote
 ;;;
-;;; It works on a git worktree made from your current state, uncommitted
-;;; and untracked files included, in ~/.cache/schemer/work/ID (a plain
-;;; copy for a small folder without git). Its tools only reach that copy:
-;;; read-file, edit-file, and shell in a sandbox (bubblewrap) holding the
-;;; copy and the Nix store, without network, your home or ~/pass. It never
+;;; It works on a git repository of its own in ~/.cache/schemer/work/ID:
+;;; the history of your branch and your current state, uncommitted and
+;;; untracked files included, but not your .git/config (it may hold a
+;;; password). A small folder without git is copied and becomes one. Its
+;;; tools only reach that copy: read-file, edit-file, and shell in a sandbox
+;;; (bubblewrap) holding the copy and the Nix or Guix store, without
+;;; network, your home or ~/pass, with the variables of the project's
+;;; environment when Hubert knows them. It never
 ;;; asks: at a limit (its budget, 100 tool calls in a row) it stops and
 ;;; reports. Deleting its folder, or a file named stop in it, stops it.
 ;;; At most three run at once, and a job cannot start another.
@@ -43,7 +46,7 @@
             start-job! run-job! job-running? running-jobs all-jobs
             job-state job-title job-folder job-dir-of newest-done-job
             parse-diff job-proposals accept-job!
-            set-job-started-hook!
+            set-job-started-hook! set-project-environment!
             sandbox-command job-ref*))
 
 ;; How to start the job's process: this program, run by this Guile.
@@ -114,6 +117,82 @@
                       (all-jobs))))
     (and (pair? done) (last done))))
 
+;;; The sandbox
+
+;; The variables ("NAME=VALUE" ...) of a project's own environment (guix
+;; shell, nix develop), by notebook. Hubert sends them, for projects the
+;; user allowed; loading one here would run the project's files unasked.
+(define project-environments (make-hash-table))
+(define (set-project-environment! notebook vars)
+  (hash-set! project-environments notebook (filter string? vars)))
+
+;; A job's variables wait beside its copy, not in ~/chats, which is kept in
+;; git.
+(define (environment-file work) (string-append work ".environment"))
+
+(define (save-environment! work vars)
+  (unless (null? vars)
+    (let ((port (open (environment-file work) (logior O_WRONLY O_CREAT O_TRUNC) #o600)))
+      (set-port-encoding! port "UTF-8")
+      (write vars port)
+      (close-port port))))
+
+(define (load-environment work)
+  (let ((v (false-if-exception (call-with-input-file (environment-file work) read #:encoding "UTF-8"))))
+    (if (list? v) v '())))
+
+(define (split-variable s)
+  (let ((i (string-index s #\=)))
+    (and i (> i 0) (cons (substring s 0 i) (substring s (1+ i))))))
+
+(define (in-store? path)
+  (or (string-prefix? "/gnu/store/" path) (string-prefix? "/nix/store/" path)))
+
+(define (sandbox-path . paths)
+  ;; The folders of PATHS (PATH values), first ones first. A profile is a
+  ;; link into the store; the sandbox has the store, not the link.
+  (string-join
+   (delete-duplicates
+    (map (lambda (dir)
+           (let ((real (false-if-exception (canonicalize-path dir))))
+             (if (and real (in-store? real)) real dir)))
+         (filter (lambda (d) (string-prefix? "/" d))
+                 (append-map (lambda (p) (string-split p #\:)) paths))))
+   ":"))
+
+(define (secret-variable? name)
+  ;; The harness may have a provider's key in its environment.
+  (regexp-exec secret-rx name))
+(define secret-rx (make-regexp "(KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE)$" regexp/icase))
+
+(define (sandbox-command work command)
+  "The command line that runs COMMAND (sh) in a sandbox holding WORK."
+  (let* ((vars (filter-map split-variable (load-environment work)))
+         (names (append (map car vars) (map car (filter-map split-variable (environ))))))
+    (append
+     (list "bwrap" "--unshare-all" "--die-with-parent" "--new-session"
+           "--ro-bind-try" "/nix" "/nix" "--ro-bind-try" "/gnu/store" "/gnu/store"
+           "--ro-bind" "/etc" "/etc"
+           "--ro-bind-try" "/run/current-system" "/run/current-system"
+           "--ro-bind-try" "/bin" "/bin" "--ro-bind-try" "/usr" "/usr"
+           "--proc" "/proc" "--dev" "/dev" "--tmpfs" "/tmp"
+           "--bind" work work "--chdir" work)
+     (append-map (lambda (v) (list "--setenv" (car v) (cdr v))) vars)
+     (append-map (lambda (n) (list "--unsetenv" n))
+                 (delete-duplicates (filter secret-variable? names)))
+     (list "--setenv" "PATH" (sandbox-path (or (assoc-ref vars "PATH") "") (or (getenv "PATH") ""))
+           "--setenv" "HOME" "/tmp")
+     (append-map (lambda (n) (list "--setenv" n "/tmp")) '("TMPDIR" "TMP" "TEMP" "TEMPDIR"))
+     (list "timeout" "600" "sh" "-c" command))))
+
+(define (run-in-sandbox work command)
+  "Run COMMAND in WORK's sandbox: its output, and its exit status."
+  (let* ((port (apply open-pipe* OPEN_READ "sh" "-c" "exec \"$@\" 2>&1" "sh"
+                      (sandbox-command work command)))
+         (out (get-string-all port))
+         (status (close-pipe port)))
+    (values out (or (status:exit-val status) (+ 128 (or (status:term-sig status) 0))))))
+
 ;;; Starting
 
 (define (slug text)
@@ -156,29 +235,77 @@
                 (or (scandir d) '())))
     n))
 
+(define (git-files top . args)
+  ;; The names git prints with -z, without its warnings.
+  (let* ((port (apply open-pipe* OPEN_READ "sh" "-c" "exec \"$@\" 2>/dev/null" "sh" "git" "-C" top args))
+         (out (get-string-all port))
+         (status (close-pipe port)))
+    (unless (eqv? 0 (status:exit-val status))
+      (tool-error "git ~a failed in ~a." (string-join args " ") top))
+    (filter (lambda (f) (not (string-null? f))) (string-split out #\nul))))
+
+(define (copy-files! top files work)
+  ;; FILES of TOP, by their names in it, a few hundred at a time.
+  (unless (null? files)
+    (let ((n (min 300 (length files))))
+      (apply run "sh" "-c" "cd \"$1\" && work=$2 && shift 2 && exec cp -a --parents -t \"$work\" -- \"$@\"" "sh"
+             top work (list-head files n))
+      (copy-files! top (list-tail files n) work))))
+
+(define (ignore-rules top)
+  ;; What git ignores in TOP besides its .gitignore files: the copy cannot
+  ;; see the user's own settings.
+  (let ((file (lambda args
+                (let ((f (false-if-exception (string-trim-both (apply git top args)))))
+                  (cond ((or (not f) (string-null? f)) "")
+                        ((absolute-file-name? f) (read-text f))
+                        (else (read-text (string-append top "/" f))))))))
+    (string-append
+     (let ((own (file "config" "--path" "core.excludesFile")))
+       (if (string-null? own)
+           (read-text (string-append (or (getenv "XDG_CONFIG_HOME") (string-append (home-folder) "/.config"))
+                                     "/git/ignore"))
+           own))
+     "\n"
+     (file "rev-parse" "--git-path" "info/exclude"))))
+
+(define (clone-project! top work)
+  ;; A repository that needs nothing outside itself: the history of TOP's
+  ;; branch, fetched as from another machine (so no config, hooks, stashes
+  ;; or other branches come along), then TOP's files as they are now.
+  (run "git" "clone" "-q" "--no-local" "--no-checkout" "--single-branch" "--template=" "--" top work)
+  (git work "remote" "remove" "origin")
+  (when (false-if-exception (git work "rev-parse" "--verify" "HEAD"))
+    (git work "read-tree" "HEAD"))
+  (write-text! (string-append work "/.git/info/exclude") (ignore-rules top))
+  (let ((kinds (map (lambda (f)
+                      (let ((st (false-if-exception (lstat (string-append top "/" f)))))
+                        (cons f (and st (stat:type st)))))
+                    (delete-duplicates
+                     (git-files top "ls-files" "--cached" "--others" "--exclude-standard" "-z")))))
+    (copy-files! top (filter-map (lambda (k) (and (memq (cdr k) '(regular symlink)) (car k))) kinds) work)
+    ;; A submodule stays an empty folder.
+    (for-each (lambda (k) (when (eq? (cdr k) 'directory) (mkdir-p (string-append work "/" (string-trim-right (car k) #\/)))))
+              kinds)))
+
 (define (make-copy! folder work)
   "A copy of FOLDER in WORK, as you have it now, and the commit it starts
 from (its baseline)."
   (mkdir-p (dirname work))
   (let ((top (git-top folder)))
     (if top
-        (let* ((stash (string-trim-both (git top "stash" "create")))
-               (base (if (string-null? stash) (string-trim-both (git top "rev-parse" "HEAD")) stash)))
-          (git top "worktree" "add" "--detach" work base)
-          ;; Untracked files come along too.
-          (for-each (lambda (f)
-                      (unless (string-null? f)
-                        (mkdir-p (dirname (string-append work "/" f)))
-                        (copy-file (string-append top "/" f) (string-append work "/" f))))
-                    (string-split (git top "ls-files" "--others" "--exclude-standard" "-z") #\nul)))
+        (clone-project! top work)
         (begin
           (when (> (count-files folder 2000) 2000)
             (tool-error "~a has no git and over 2000 files; a job needs a copy of it." folder))
           (run "cp" "-a" folder work)
-          (git work "init" "-q")))
+          (git work "init" "-q" "--template=")))
+    ;; The job may commit too.
+    (git work "config" "user.name" "Schemer")
+    (git work "config" "user.email" "schemer@localhost")
+    (git work "config" "commit.gpgSign" "false")
     (git work "add" "-A")
-    (git work "-c" "user.name=Schemer" "-c" "user.email=schemer@localhost"
-         "commit" "-q" "--no-verify" "--allow-empty" "-m" "The state the job started from")
+    (git work "commit" "-q" "--no-verify" "--allow-empty" "-m" "The state the job started from")
     (string-trim-both (git work "rev-parse" "HEAD"))))
 
 (define* (start-job! notebook task #:key (done-when "") (budget (job-budget)))
@@ -190,7 +317,13 @@ from (its baseline)."
          (id (string-append (strftime "%Y%m%d-%H%M%S" (localtime (current-time))) "-" (slug task)))
          (dir (string-append notebook "/jobs/" id))
          (work (work-folder id))
-         (base (make-copy! folder work)))
+         (base (catch #t
+                 (lambda () (make-copy! folder work))
+                 (lambda (key . args)
+                   ;; No half copy stays behind.
+                   (false-if-exception (run "rm" "-rf" work))
+                   (apply throw key args)))))
+    (save-environment! work (hash-ref project-environments notebook '()))
     (write-text! (job-file dir)
                  (string-append
                   "#+TITLE: " (car (string-split (string-trim-both task) #\newline)) "\n"
@@ -244,17 +377,6 @@ from (its baseline)."
                       (false-if-exception (canonicalize-path (string-append (current-notebook) "/results"))))))
     (and real results (under? real results) real)))
 
-(define (sandbox-command work command)
-  "The command line that runs COMMAND (sh) in a sandbox holding WORK."
-  (list "bwrap" "--unshare-all" "--die-with-parent" "--new-session"
-        "--ro-bind" "/nix" "/nix" "--ro-bind" "/etc" "/etc"
-        "--ro-bind-try" "/run/current-system" "/run/current-system"
-        "--ro-bind-try" "/bin" "/bin" "--ro-bind-try" "/usr" "/usr"
-        "--proc" "/proc" "--dev" "/dev" "--tmpfs" "/tmp"
-        "--bind" work work "--chdir" work
-        "--setenv" "HOME" "/tmp" "--setenv" "TMPDIR" "/tmp"
-        "timeout" "600" "sh" "-c" command))
-
 (define (job-tool-args args name)
   (let ((v (assoc-ref args name)))
     (if (or (not v) (eq? v 'null)) #f v)))
@@ -293,23 +415,19 @@ from (its baseline)."
                                              (substring text (+ i (string-length old))))))))))
         (format #f "Changed ~a." p))))
   (define-tool "shell"
-    "Run COMMAND with sh in a sandbox that holds only the copy (the current folder) and the Nix store: no network, no home folder. nix develop -c works for a project with a flake. At most 10 minutes."
+    "Run COMMAND with sh in a sandbox that holds only the copy (the current folder, a git repository) and the Nix or Guix store: no network, no home folder. The project's own tools are on PATH when the user's editor has loaded them; else nix develop -c works for a project with a flake whose tools are in the store. At most 10 minutes."
     '((type . "object")
       (properties . ((command . ((type . "string")))))
       (required . #("command")))
     (lambda (args)
-      (let* ((command (or (job-tool-args args "command") (tool-error "command is missing")))
-             (port (apply open-pipe* OPEN_READ "sh" "-c" "exec \"$@\" 2>&1" "sh"
-                          (sandbox-command (current-work) command)))
-             (out (get-string-all port))
-             (status (close-pipe port))
-             (code (status:exit-val status)))
+      (let-values (((out code) (run-in-sandbox (current-work)
+                                               (or (job-tool-args args "command") (tool-error "command is missing")))))
         (string-append out (if (zero? code) "" (format #f "\n[exit status ~a]" code)))))))
 
 ;;; Running, in the job's own process
 
 (define job-instructions
-  "You are a background job. You work alone on a copy of the user's project (a git worktree of their current state); nobody answers questions while you work, and nothing you do there touches their files. Do the task with read-file, edit-file and shell, and check your work (run the tests). When it is done, or you cannot go on, answer with a short report: what you changed, how you checked it, what is left. The user gets the report and the diff and decides what to take.")
+  "You are a background job. You work alone on a copy of the user's project (a git repository of its own, with their current state); nobody answers questions while you work, and nothing you do there touches their files. Do the task with read-file, edit-file and shell, and check your work (run the tests). When it is done, or you cannot go on, answer with a short report: what you changed, how you checked it, what is left. The user gets the report and the diff and decides what to take.")
 
 (define (spent messages)
   ;; (dollars . input-tokens) of MESSAGES.
@@ -375,27 +493,44 @@ from (its baseline)."
                                      (cons key args))))))))
     (finish-job! dir work base state report)))
 
+(define (job-diff work base)
+  "What changed in WORK since BASE: (diff . stat), or #f. In the sandbox:
+the job could write its copy's .git/config, which names programs git runs."
+  (define (diff . options)
+    (let-values (((out code)
+                  (run-in-sandbox work (string-append "git diff --cached --no-renames --no-color --no-ext-diff"
+                                                      " --no-textconv --src-prefix=a/ --dst-prefix=b/ "
+                                                      (string-join options " ") " " base " 2>/dev/null"))))
+      (and (eqv? code 0) out)))
+  (and work base (file-exists? work)
+       ;; A job that was killed may have left git's lock.
+       (let-values (((out code) (run-in-sandbox work "rm -f .git/index.lock; git config core.quotePath false; git add -A")))
+         (and (eqv? code 0)
+              (let ((text (diff)))
+                (and text (cons text (or (diff "--stat") ""))))))))
+
 (define (finish-job! dir work base state report)
-  (let ((diff (or (false-if-exception
-                   (begin (git work "add" "-A")
-                          (git work "diff" "--cached" "--no-renames" "--no-color" base)))
-                  ""))
-        (stat (or (false-if-exception (git work "diff" "--cached" "--stat" "--no-color" base)) "")))
+  (let* ((made (job-diff work base))
+         (diff (if made (car made) ""))
+         (stat (if made (cdr made) "")))
     (when (file-exists? (job-file dir))
-      (write-text! (string-append dir "/diff.patch") diff)
+      (when made (write-text! (string-append dir "/diff.patch") diff))
       (write-text! (string-append dir "/report.org")
                    (string-append "#+TITLE: Report: " (job-title dir) "\n"
                                   "* Report\n" (string-trim-both report) "\n"
                                   "* Changes\n"
-                                  (if (string-null? diff) "None.\n"
-                                      (string-append "[[file:diff.patch]]\n" stat))))
+                                  (cond
+                                   ((not made)
+                                    (format #f "The diff could not be made~a.\n"
+                                            (if (and work (file-exists? work))
+                                                (string-append "; the copy is still in " work) "")))
+                                   ((string-null? diff) "None.\n")
+                                   (else (string-append "[[file:diff.patch]]\n" stat)))))
       (set-job-keyword! dir "STATE" state)
       (set-job-keyword! dir "ENDED" (org-time)))
-    ;; The copy goes; the diff stays.
-    (let ((top (false-if-exception (git-top (job-ref* dir "FOLDER")))))
-      (if (and top (file-exists? (string-append work "/.git")) (not (file-is-directory? (string-append work "/.git"))))
-          (false-if-exception (git top "worktree" "remove" "--force" work))
-          (false-if-exception (run "rm" "-rf" work))))
+    ;; The copy goes when its diff is made, or when you deleted the job.
+    (when (and work (or made (not (file-exists? (job-file dir)))))
+      (false-if-exception (run "rm" "-rf" work (environment-file work))))
     (commit-chats! (string-append "job " (basename dir) ": " state))))
 
 (define (job-ref* dir key)

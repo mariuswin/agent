@@ -78,6 +78,5 @@ Other models, and where the keys come from:
 ## Status
 
 The chat, notebooks, proposals, background jobs and private folders work.
-That is steps 1 to 5 and 7 of the spec's 8, and part of 8. On Guix, a job's
-shell does not find the project's tools yet
-([why](docs/decisions.md)).
+That is steps 1 to 5 and 7 of the spec's 8, and part of 8. A job's
+shell is made to work on Guix too, but is only tested on NixOS so far.

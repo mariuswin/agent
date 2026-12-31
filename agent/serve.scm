@@ -13,12 +13,15 @@
 ;;;   (status (editor . CTX))               (error MESSAGE)  (note MESSAGE)
 ;;;   (notebook (editor . CTX))             (status (model . NAME) (tokens . N)
 ;;;   (job (task . T) (done-when . D)         (cost . $) (month . $) ...)
-;;;        (editor . CTX))                  (notebook PATH)
+;;;        (environment . VARS)             (notebook PATH)
+;;;        (editor . CTX))
 ;;;   (accept-job (editor . CTX))           (job-done DIR STATE TITLE)
 ;;;   (job-accepted DIR FAILURES)           (proposals DIR ((PATH OLD NEW) ...) SKIPPED)
 ;;;                                         (chat NOTEBOOK PRIVATE?)  at a turn's start
 ;;;
-;;; CTX is Hubert's (editor-context). TOOLS is Hubert's (ai-tools), a list
+;;; CTX is Hubert's (editor-context). VARS ("NAME=VALUE" ...) is the
+;;; environment of the project in CTX, for its jobs; an ask may have one
+;;; too, for the jobs the agent starts. TOOLS is Hubert's (ai-tools), a list
 ;;; of (name doc (param ...)): with it the tools are Hubert's commands, and
 ;;; every call goes back to Hubert as (call ...), which checks it and
 ;;; answers (result ...). A message sent while a turn runs is added after
@@ -198,7 +201,13 @@
   (let ((file (assq-ref* editor 'file)))
     (if (string? file) file (editor-folder editor))))
 
+(define (note-environment! fields)
+  (let ((vars (assq-ref fields 'environment)))
+    (when (list? vars)
+      (set-project-environment! (notebook-folder (editor-folder (or (assq-ref fields 'editor) '()))) vars))))
+
 (define (handle-job! fields)
+  (note-environment! fields)
   (let* ((editor (or (assq-ref fields 'editor) '()))
          (notebook (notebook-folder (editor-folder editor)))
          (dir (start-job! notebook (or (assq-ref fields 'task) "")
@@ -322,6 +331,7 @@
   (let ((text (or (assq-ref fields 'text) ""))
         (editor (or (assq-ref fields 'editor) '()))
         (tools (assq-ref fields 'tools)))
+    (note-environment! fields)
     (when (and tools (not (equal? tools current-tools)))
       (set! current-tools tools)
       (use-remote-tools! tools call-hubert))

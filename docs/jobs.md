@@ -5,13 +5,21 @@ A job works alone on one task while you go on: ask the agent (it has
 
 - **It starts from the brief and the task,** not from your chat, on the
   folder's model (the trusted one in a private folder).
-- **It gets its own copy:** a git worktree made from your current state,
-  uncommitted and untracked files included, in
-  `~/.cache/schemer/work/ID` (a plain copy for a folder without git and
-  under 2,000 files). Its tools are `read-file`, `edit-file` and `shell`,
-  all inside the copy; `shell` runs in bubblewrap with the copy and the
-  Nix store only: no network, no home folder, no `~/pass`, ten minutes
-  at most.
+- **It gets its own copy:** a git repository in `~/.cache/schemer/work/ID`
+  with the history of your branch and your current state, uncommitted and
+  untracked files included. It needs nothing outside itself, so git and
+  checks work in it; your `.git/config`, stashes and other branches are not
+  in it. It takes the space of a fresh clone until the job ends. (A folder
+  without git and under 2,000 files is copied.)
+- **Its tools** are `read-file`, `edit-file` and `shell`, all inside the
+  copy; `shell` runs in bubblewrap with the copy and the Nix or Guix store
+  only: no network, no home folder, no `~/pass`, no API keys, ten minutes at
+  most.
+- **The project's own programs** (its `manifest.scm`, `guix.scm` or
+  `flake.nix`) are there when Hubert has loaded them for you, which it does
+  only after you allowed it. In a flake project `nix develop -c` works too,
+  if its tools are in the store already. `guix shell` does not: the sandbox
+  does not reach the Guix daemon.
 - **It never asks.** At its budget ($2, or 3 million input tokens where
   the price is unknown) or after 100 tool calls in a row it stops and
   reports.

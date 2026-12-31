@@ -237,8 +237,9 @@ with Ctrl+Enter."
           (agent-track! typed)
           (agent-break! 2)
           (set! agent-busy? #t)
-          (agent-send (list 'ask (cons 'text text) (cons 'editor editor)
-                            (cons 'tools (ai-tools))))))))
+          (agent-send (append (list 'ask (cons 'text text) (cons 'editor editor)
+                                    (cons 'tools (ai-tools)))
+                              (agent-environment editor)))))))
 
 (define-command (agent-ctrl-enter)
   "Ctrl+Enter: send on the *agent* page, accept a proposed edit the cursor
@@ -274,11 +275,21 @@ on the #+MODEL: line of its brief)."
 old chats and jobs."
   (agent-send (list 'notebook (cons 'editor (editor-context)))))
 
+(define (agent-environment editor)
+  ;; ((environment "NAME=VALUE" ...)) of the project in EDITOR, for a job's
+  ;; shell: only one you allowed Hubert to load, and only once it has.
+  (let* ((entry (lambda (key) (let ((e (assq key editor))) (and e (pair? (cdr e)) (string? (cadr e)) (cadr e)))))
+         (path (or (entry 'file) (entry 'folder)))
+         (vars (and path (defined? 'known-environment) (known-environment path))))
+    (if vars (list (cons 'environment vars)) '())))
+
 (define-command (agent-start-job task done-when)
   "Start a background job on TASK in this folder's project: it works alone
 on a copy and reports back with a diff. DONE-WHEN says when it is done."
-  (agent-send (list 'job (cons 'task task) (cons 'done-when done-when)
-                    (cons 'editor (editor-context)))))
+  (let ((editor (editor-context)))
+    (agent-send (append (list 'job (cons 'task task) (cons 'done-when done-when))
+                        (agent-environment editor)
+                        (list (cons 'editor editor))))))
 
 (define-command (agent-accept-job)
   "Take a finished job: its changes become proposals in your buffers, to

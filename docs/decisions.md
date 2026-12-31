@@ -35,13 +35,16 @@ What was decided since [the spec](<../Agent spec one assistant, a brief per fold
   in a terminal they are environment variables.
 - **Jobs came before step 6:** their shell runs in bubblewrap (not a Guix
   container yet), and only on the job's copy.
-- **To do: a job's shell on Guix, with the project's tools.** The sandbox
-  binds `/nix` only, so on Schemium its programs, all in `/gnu/store`, are
-  missing. It needs `/gnu/store` (and `/run/current-system`) read-only, and
-  the variables of the project's environment. Hubert has those
-  (`known-environment`, only for a project you allowed); it could pass them
-  when it starts a job. Loading one in the job would run the project's
+- **A job's shell has the project's tools from Hubert.** The sandbox binds
+  `/nix`, `/gnu/store` and `/run/current-system` read-only, and Hubert sends
+  the variables of the project's environment (`known-environment`, only for
+  a project you allowed). Loading one in the job would run the project's
   `manifest.scm` without asking you.
+- **A job's copy is a clone, not a git worktree.** A worktree points to the
+  main `.git`, which is outside the sandbox, so git failed there; binding it
+  would show the job `.git/config`. The harness makes the diff inside the
+  sandbox too, since the job can write its copy's own `.git/config`, which
+  can name programs for git to run.
 - **A job's diff becomes proposals** instead of `git apply`, so you take
   it change by change with the keys you know, and Hubert never has to
   reload a file behind your back. Jobs never wait for an answer; they

@@ -900,6 +900,116 @@ insert into node_note values ('m2','n2','delta','Delivered already.','2026-12-28
                  "diff --git a/end.txt b/end.txt\n--- a/end.txt\n+++ b/end.txt\n"
                  "@@ -1,2 +1,2 @@\n x\n-y\n\\ No newline at end of file\n+z\n"))))
 
+(define (wait-for-job dir)
+  (let wait ((n 0))
+    (when (and (job-running? dir) (< n 300))
+      (usleep 100000)
+      (wait (1+ n)))))
+
+(define* (run-test-job notebook replies #:key (check "") (task "Do it") (prepare (const #t)))
+  "Start a job whose model answers REPLIES and wait for its end; returns
+its folder and the requests."
+  (agent-script (string-append (getcwd) "/bin/agent"))
+  (with-mock replies
+    (lambda (url requests)
+      (setenv "OPENAI_API_KEY" "test-key")
+      (setenv "AGENT_BASE_URL" url)
+      (let ((dir (start-job! notebook task)))
+        (prepare dir)
+        (wait-for-job dir)
+        (unsetenv "AGENT_BASE_URL")
+        (unsetenv "OPENAI_API_KEY")
+        (values dir (requests))))))
+
+(define (sh dir command) (system* "sh" "-c" (string-append "cd '" dir "' && " command)))
+(define (sh-output dir command)
+  (let* ((port (open-pipe* OPEN_READ "sh" "-c" (string-append "cd '" dir "' && " command)))
+         (out (get-string-all port)))
+    (close-pipe port)
+    out))
+
+(test-group "a job on a git project"
+  (let* ((project (home-path "code/eta"))
+         (notebook (chats-path "code/eta"))
+         (pwned (home-path "pwned")))
+    (mkdir-p project)
+    (sh project "git init -q -b main . && echo one > a.txt && echo gone > deleted.txt && echo kept > built.o
+                 echo '*.o' > .gitignore && mkdir -p sub && echo deep > 'sub/b ü.txt' && ln -s a.txt link
+                 git add -f . && git commit -q -m first
+                 git checkout -q -b secret-branch && git commit -q --allow-empty -m on-another-branch && git checkout -q main
+                 git remote add origin https://user:token-in-config@example.org/x.git
+                 echo 'local.log' >> .git/info/exclude && echo noise > local.log && echo noise > new.o
+                 echo two >> a.txt && rm deleted.txt && echo staged > staged.txt && git add staged.txt && echo fresh > untracked.txt")
+    (let ((before (sh-output project "git status --short; git worktree list | wc -l; git stash list; cat .git/config")))
+      (set-project-environment! notebook '("FROM_PROJECT=yes" "PROJECT_TOKEN=hidden-token"))
+      (let-values (((dir requests)
+                    (run-test-job
+                     notebook
+                     (list (call-reply "shell" '((command . "git status --short; echo \"[status $?]\"; ls -A; cat a.txt 'sub/b ü.txt' link")) #:id "s1")
+                           (call-reply "shell" '((command . "git log --format=%s --all; cat .git/config; ls .git; git remote")) #:id "s2")
+                           (call-reply "shell" '((command . "env | grep -e FROM_PROJECT -e _TOKEN -e _KEY -e test-key")) #:id "s3")
+                           (call-reply "shell" `((command . ,(string-append
+                                                              "git config core.fsmonitor 'touch " pwned "; false'; git config diff.external 'touch " pwned
+                                                              "'; echo three >> a.txt; echo changed > built.o; echo log > local.log; git commit -qam mine; echo b > 'neü.txt'; touch .git/index.lock")))
+                                       #:id "s4")
+                           (text-reply "Done.")))))
+        (define (output n) (assoc-ref (last (outputs (list-ref requests n))) "output"))
+        (test-equal "it ends done" "done" (job-state dir))
+        (test-assert "git status works and is clean" (string-prefix? "[status 0]\n" (output 1)))
+        (test-assert "the files are as you have them"
+          (and (string-contains (output 1) "one\ntwo\ndeep\none\ntwo\n")
+               (string-contains (output 1) "staged.txt") (string-contains (output 1) "untracked.txt")
+               (string-contains (output 1) "built.o")
+               (not (string-contains (output 1) "deleted.txt"))))
+        (test-assert "without the ignored ones"
+          (not (or (string-contains (output 1) "local.log") (string-contains (output 1) "new.o"))))
+        (test-assert "the history of the branch is there" (string-contains (output 2) "first"))
+        (test-assert "the other branches are not" (not (string-contains (output 2) "on-another-branch")))
+        (test-assert "nor what your .git/config says"
+          (not (or (string-contains (output 2) "token-in-config") (string-contains (output 2) "origin"))))
+        (test-assert "the project's variables are set" (string-contains (output 3) "FROM_PROJECT=yes"))
+        (test-assert "keys are not"
+          (not (or (string-contains (output 3) "test-key") (string-contains (output 3) "hidden-token"))))
+        (test-equal "the diff has what it changed, committed or not"
+          '("a.txt" "built.o" "neü.txt")
+          (sort (map car (parse-diff (read-text (string-append dir "/diff.patch")))) string<?))
+        (test-assert "a program it wrote into its .git/config does not run out here" (not (file-exists? pwned)))
+        (test-assert "its copy is gone" (not (file-exists? (job-ref* dir "WORK"))))
+        (test-assert "and its variables" (not (file-exists? (string-append (job-ref* dir "WORK") ".environment"))))
+        (test-equal "your repository is as it was" before
+          (sh-output project "git status --short; git worktree list | wc -l; git stash list; cat .git/config"))))))
+
+(test-group "a job on a repository without a commit"
+  (let ((project (home-path "code/theta")))
+    (mkdir-p project)
+    (sh project "git init -q . && echo one > a.txt")
+    (let-values (((dir requests)
+                  (run-test-job (chats-path "code/theta")
+                                (list (call-reply "edit-file" '((path . "a.txt") (old . "one") (new . "two")))
+                                      (text-reply "Done.")))))
+      (test-equal "works too" '(("a.txt" "one\n" "two\n"))
+        (parse-diff (read-text (string-append dir "/diff.patch")))))))
+
+(test-group "the sandbox"
+  (let* ((work (home-path "work"))
+         (store "/gnu/store")
+         (command (begin (mkdir-p work) (sandbox-command work "true"))))
+    (test-equal "has Guix's store when there is one" '("--ro-bind-try" "/gnu/store" "/gnu/store")
+      (let loop ((c command)) (if (equal? (cadr c) store) (list-head c 3) (loop (cdr c)))))
+    (test-assert "nothing of your home but the copy"
+      (every (lambda (a) (or (not (string-prefix? (getenv "HOME") a)) (string-prefix? work a)
+                             (string-contains a ":")))
+             command))
+    ;; A profile is a link into the store: ~/.guix-profile, /etc/profiles.
+    (let* ((tool (search-path (string-split (getenv "PATH") #\:) "guile"))
+           (real (dirname (canonicalize-path tool)))
+           (old (getenv "PATH")))
+      (symlink (dirname real) (home-path ".guix-profile"))
+      (setenv "PATH" (string-append (home-path ".guix-profile/bin") ":" old))
+      (test-assert "a profile's programs are found in the store"
+        (string-prefix? (string-append real ":") (cadr (member "PATH" (sandbox-command work "true")))))
+      (setenv "PATH" old))))
+
 (test-group "a background job"
   (let* ((project (home-path "code/zeta"))
          (notebook (chats-path "code/zeta")))
@@ -921,10 +1031,7 @@ insert into node_note values ('m2','n2','delta','Delivered already.','2026-12-28
           (let ((dir (start-job! notebook "Write two as a digit" #:done-when "a.txt says 2")))
             (test-assert "it runs" (job-running? dir))
             (test-assert "it counts" (member dir (running-jobs)))
-            (let wait ((n 0))
-              (when (and (job-running? dir) (< n 300))
-                (usleep 100000)
-                (wait (1+ n))))
+            (wait-for-job dir)
             (unsetenv "AGENT_BASE_URL")
             (unsetenv "OPENAI_API_KEY")
             (test-equal "it ends done" "done" (job-state dir))
