@@ -4,6 +4,7 @@
   #:use-module (agent http)
   #:use-module (agent model)
   #:use-module (gcrypt base64)
+  #:use-module (gcrypt base16)
   #:use-module (gcrypt hash)
   #:use-module (gcrypt pk-crypto)
   #:use-module (ice-9 binary-ports)
@@ -187,11 +188,29 @@
                   (lambda () (read-callback p state saved))
                   (lambda () (close-port p)))))
 
+(define (new-host-id)
+  (let ((bytes (call-with-input-file "/dev/urandom"
+                 (lambda (p) (get-bytevector-n p 16)))))
+    ;; UUIDv4 version and variant bits.
+    (bytevector-u8-set! bytes 6 (logior #x40 (logand #x0f (bytevector-u8-ref bytes 6))))
+    (bytevector-u8-set! bytes 8 (logior #x80 (logand #x3f (bytevector-u8-ref bytes 8))))
+    (let ((hex (bytevector->base16-string bytes)))
+      (string-append "urn:uuid:" (substring hex 0 8) "-" (substring hex 8 12)
+                     "-" (substring hex 12 16) "-" (substring hex 16 20)
+                     "-" (substring hex 20)))))
+
+(define (host-id)
+  ;; Migrate the original unprefixed random identifier under the login lock.
+  (let ((saved (load-record "host.json")))
+    (if (and saved (or (string-prefix? "urn:uuid:" saved)
+                       (string-prefix? "urn:ietf:params:oauth:jwk-thumbprint:" saved)))
+        saved
+        (let ((id (new-host-id))) (save "host.json" id) id))))
+
 (define (login)
   (let* ((old (load-record "chatgpt.json"))
          (saved (and old (field old "client_id")))
-         (host (or (load-record "host.json")
-                   (let ((id (fresh))) (save "host.json" id) id)))
+         (host (host-id))
          (state (fresh)) (nonce (fresh)) (verifier (fresh))
          (listener (socket AF_INET SOCK_STREAM 0)))
     (dynamic-wind
