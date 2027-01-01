@@ -29,6 +29,7 @@
             read-text write-text!
             org-keyword
             brief-file brief-text brief-related brief-model set-brief-model!
+            notebook-effort effort-levels set-brief-effort!
             brief-max-lines brief-max-chars
             notebook-model-name notebook-private?
             notebook-name notebooks find-notebook
@@ -96,12 +97,30 @@ TEXT, or #f."
   (let ((v (org-keyword (brief-text notebook) "MODEL")))
     (and v (not (string-null? v)) v)))
 
+(define effort-levels '("none" "minimal" "low" "medium" "high" "xhigh"))
+
+(define (notebook-effort notebook)
+  "A concrete Responses effort, or #f to omit reasoning.effort."
+  (let* ((level (string-downcase (or (org-keyword (brief-text notebook) "EFFORT") "")))
+         (global (string-downcase (or (getenv "AGENT_EFFORT") ""))))
+    (cond ((member level effort-levels) level)
+          ((string=? level "default") #f)
+          ((member global effort-levels) global)
+          (else #f))))
+
+(define (set-brief-effort! notebook level)
+  (unless (member level (cons* "inherit" "default" effort-levels))
+    (error "unknown reasoning effort" level))
+  (set-brief-keyword! notebook "EFFORT" level))
+
 (define (set-brief-model! notebook name)
-  "Write NAME on the brief's #+MODEL: line (adding the line, or the brief)."
+  (set-brief-keyword! notebook "MODEL" name))
+
+(define (set-brief-keyword! notebook key name)
   (let* ((text (brief-text notebook))
          (ls (if (string-null? text) '() (lines text)))
-         (rx (make-regexp "^(#\\+)?MODEL:" regexp/icase))
-         (line (string-append "#+MODEL: " name)))
+         (rx (make-regexp (string-append "^(#\\+)?" key ":") regexp/icase))
+         (line (string-append "#+" key ": " name)))
     (write-text!
      (brief-file notebook)
      (string-join

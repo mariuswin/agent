@@ -25,7 +25,7 @@ tables, formulas, code and headings. A tool call is one line, the tool and
 the file it works on; the chat's file has it in full. `agent-show` turns to the page,
 `agent-restart` ends the harness (options take effect when it starts
 again). The status segment `agent` shows the folder's model, the size and
-cost of its chat, the month against the limit, running jobs, and `agent…`
+cost of its chat, the month against the limit, running jobs, and `agent?`
 while it works; it follows the file or folder you look at at once. `agent-model` sets the folder's model, `agent-new-chat` archives
 the folder's chat and starts a new one from the brief, `agent-notebook`
 shows the folder's notebook in the file browser, `agent-start-job` and
@@ -41,6 +41,19 @@ one undo takes the whole change back. A change that would give the agent more to
 (an `#:ai` in your configuration) is asked for in a dialog of its own first,
 also when it comes from a job. The agent hears your answers, and
 what you changed, with your next message.
+
+## Reasoning effort
+
+For ChatGPT and OpenAI, set `(set-option! 'agent-effort 'high)` and run
+`agent-restart` for a global preference. To change one project, run
+`agent-effort` from the command palette in that project. It writes
+`#+EFFORT:` in the brief and takes effect on the next turn, including jobs.
+Use `inherit` for the global preference or `default` for the provider's
+own choice. With neither setting, the request is unchanged.
+
+Levels are `none`, `minimal`, `low`, `medium`, `high` and `xhigh`.
+Not every model accepts every level. The provider checks model support;
+if it rejects a level, use `default`. Chat Completions requests are unchanged.
 
 ## The tools
 

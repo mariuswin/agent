@@ -18,8 +18,11 @@
             make-chat-completions-model
             model? model-name model-full-name
             &model-error model-error? model-error-message make-model-error
-            retry-delays
+            retry-delays reasoning-effort
             ask-model))
+
+;; Bound per turn, never stored on a model shared between notebooks.
+(define reasoning-effort (make-parameter #f))
 
 (define-record-type <model>
   (%make-model name full-name complete)
@@ -146,6 +149,9 @@ Other errors raise &model-error."
        (tools . ,(list->vector (map tool->openai tools)))
        (stream . #t)
        (store . #f)
+       ,@(if (reasoning-effort)
+             `((reasoning . ((effort . ,(reasoning-effort)))))
+             '())
        (include . #("reasoning.encrypted_content"))))))
 
 (define (json-ref obj . keys)

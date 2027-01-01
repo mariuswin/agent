@@ -164,6 +164,7 @@ starts."
         reply)))
 
 (define* (run-turn chat #:key
+                   (effort (notebook-effort (chat-notebook chat)))
                    (on-text (const #t))
                    (on-retry (const #t))
                    (on-tool (const #t))
@@ -177,7 +178,8 @@ go on, and WAITING-MESSAGES returns what the user typed meanwhile. When
 (STOPPED?) turns true the turn ends at once: an answer being streamed is
 cut off (kept as far as it came), calls not run get an error result, and
 the symbol stopped is returned."
-  (parameterize ((current-notebook (chat-notebook chat)))
+  (parameterize ((current-notebook (chat-notebook chat))
+                 (reasoning-effort effort))
     (run-turn* chat on-text on-retry on-tool confirm waiting-messages stopped?)))
 
 (define (run-turn* chat on-text on-retry on-tool confirm waiting-messages stopped?)

@@ -12,6 +12,7 @@ AGENT_PROVIDER=redpill bin/agent "..."
 | `AGENT_MODEL` | The model where a brief names none, `provider/model` |
 | `AGENT_PROVIDER` | The provider of a model named without one (default `openai`) |
 | `AGENT_TRUSTED_MODEL` | The model of private folders (default `redpill`) |
+| `AGENT_EFFORT` | ChatGPT/OpenAI reasoning effort. A brief's `#+EFFORT: high` overrides it; `inherit` uses the environment and `default` leaves it to the provider. Supported levels depend on the model. |
 | `AGENT_PRIVATE` | Private folders, separated by colons |
 | `AGENT_MONTHLY_LIMIT` | Dollars a month |
 | `AGENT_PRICES` | A file of `("provider/model" input cached output)` lines, dollars per million tokens |
@@ -53,7 +54,7 @@ AGENT_PROVIDER=chatgpt schemer "What is in this folder?"
 ```
 
 Sign in in your browser and grant plan usage. In Hubert, run `agent-model`
-and enter a listed `chatgpt/…` name or `chatgpt` for the first visible model.
+and enter a listed `chatgpt/?` name or `chatgpt` for the first visible model.
 A folder's saved model takes precedence over the default. Private folders
 still use their trusted model. Plan limits apply. The separate `openai`
 provider uses API billing. Schemer never falls back to it on a plan error.

@@ -79,11 +79,32 @@
 
 (test-begin "agent")
 
+(test-group "reasoning effort"
+  (let ((nb (string-append tmp "/effort")))
+    (define (request)
+      (parameterize ((reasoning-effort (notebook-effort nb)))
+        ((@@ (agent model) request->openai) "test" '("" () ()))))
+    (unsetenv "AGENT_EFFORT")
+    (test-assert "omitted by default" (not (assq 'reasoning (request))))
+    (setenv "AGENT_EFFORT" "low")
+    (test-equal "environment" "low" (notebook-effort nb))
+    (set-brief-model! nb "chatgpt/test")
+    (set-brief-effort! nb "high")
+    (test-equal "nested Responses field" '((effort . "high"))
+      (assq-ref (request) 'reasoning))
+    (test-equal "model unchanged" "chatgpt/test" (brief-model nb))
+    (test-error "reject malformed level" #t (set-brief-effort! nb "bad"))
+    (set-brief-effort! nb "default")
+    (test-assert "can opt out of global" (not (assq 'reasoning (request))))
+    (set-brief-effort! nb "inherit")
+    (test-equal "inherit again" "low" (notebook-effort nb))
+    (unsetenv "AGENT_EFFORT")))
+
 ;;; Store
 
 (test-group "store"
   (let ((file (fresh-chat-file))
-        (m (make-message 'user '((text . "line one\nline \"two\" ünïcode")))))
+        (m (make-message 'user '((text . "line one\nline \"two\" ?n?code")))))
     (append-message! file m)
     (append-message! file (make-message 'tool '((id . "c") (output . "x"))))
     (test-equal "messages round-trip" (list m (make-message 'tool '((id . "c") (output . "x"))))
@@ -970,7 +991,7 @@ its folder and the requests."
          (pwned (home-path "pwned")))
     (mkdir-p project)
     (sh project "git init -q -b main . && echo one > a.txt && echo gone > deleted.txt && echo kept > built.o
-                 echo '*.o' > .gitignore && mkdir -p sub && echo deep > 'sub/b ü.txt' && ln -s a.txt link
+                 echo '*.o' > .gitignore && mkdir -p sub && echo deep > 'sub/b ?.txt' && ln -s a.txt link
                  git add -f . && git commit -q -m first
                  git checkout -q -b secret-branch && git commit -q --allow-empty -m on-another-branch && git checkout -q main
                  git remote add origin https://user:token-in-config@example.org/x.git
@@ -981,12 +1002,12 @@ its folder and the requests."
       (let-values (((dir requests)
                     (run-test-job
                      notebook
-                     (list (call-reply "shell" '((command . "git status --short; echo \"[status $?]\"; ls -A; cat a.txt 'sub/b ü.txt' link")) #:id "s1")
+                     (list (call-reply "shell" '((command . "git status --short; echo \"[status $?]\"; ls -A; cat a.txt 'sub/b ?.txt' link")) #:id "s1")
                            (call-reply "shell" '((command . "git log --format=%s --all; cat .git/config; ls .git; git remote")) #:id "s2")
                            (call-reply "shell" '((command . "env | grep -e FROM_PROJECT -e _TOKEN -e _KEY -e test-key")) #:id "s3")
                            (call-reply "shell" `((command . ,(string-append
                                                               "git config core.fsmonitor 'touch " pwned "; false'; git config diff.external 'touch " pwned
-                                                              "'; echo three >> a.txt; echo changed > built.o; echo log > local.log; git commit -qam mine; echo b > 'neü.txt'; touch .git/index.lock")))
+                                                              "'; echo three >> a.txt; echo changed > built.o; echo log > local.log; git commit -qam mine; echo b > 'ne?.txt'; touch .git/index.lock")))
                                        #:id "s4")
                            (text-reply "Done.")))))
         (define (output n) (assoc-ref (last (outputs (list-ref requests n))) "output"))
@@ -1007,7 +1028,7 @@ its folder and the requests."
         (test-assert "keys are not"
           (not (or (string-contains (output 3) "test-key") (string-contains (output 3) "hidden-token"))))
         (test-equal "the diff has what it changed, committed or not"
-          '("a.txt" "built.o" "neü.txt")
+          '("a.txt" "built.o" "ne?.txt")
           (sort (map car (parse-diff (read-text (string-append dir "/diff.patch")))) string<?))
         (test-assert "a program it wrote into its .git/config does not run out here" (not (file-exists? pwned)))
         (test-assert "its copy is gone" (not (file-exists? (job-ref* dir "WORK"))))

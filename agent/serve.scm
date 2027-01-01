@@ -412,6 +412,18 @@
     (('result id status text) (deliver-answer! id (cons status text)))
     (('stop) (request-stop!))
     (('model name . fields) (handle-model! name fields))
+    (('effort (? string? raw) . fields)
+     (let* ((editor (or (assq-ref fields 'editor) '()))
+            (nb (notebook-folder (editor-folder editor)))
+            (level (string-downcase (string-trim-both raw)))
+            (choices (cons* "inherit" "default" effort-levels)))
+       (if (member level choices)
+           (begin
+             (set-brief-effort! nb level)
+             (commit-chats! (string-append (notebook-name nb) ": effort " level))
+             (emit 'note (format #f "~a: Responses effort ~a (next turn)"
+                                 (notebook-name nb) (or (notebook-effort nb) "provider default"))))
+           (emit 'error (string-append "Choose effort: " (string-join choices ", "))))))
     (('new-chat . fields) (handle-new-chat! fields))
     (('job . fields) (handle-job! fields))
     (('accept-job . fields) (handle-accept-job! fields))

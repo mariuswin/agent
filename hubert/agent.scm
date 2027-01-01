@@ -36,6 +36,11 @@ servers). Takes effect when the harness starts next (agent-restart)."
 (\"zai/glm-5.1\", \"openrouter/qwen/qwen3-coder\", \"ollama/qwen3\"), or #f
 for the provider's default. agent-model sets one folder's model.")
 
+(define-option agent-effort 'default
+  "Reasoning effort for ChatGPT and OpenAI when the brief inherits it.
+Default leaves the choice to the provider. Takes effect at agent-restart."
+  '(default none minimal low medium high xhigh))
+
 (define-option agent-trusted-model "redpill"
   "The model a private folder's chats use, and the only one (see private!).")
 
@@ -66,6 +71,8 @@ what is in them stays out of other chats. Takes effect at agent-restart."
          (string-append "AGENT_TRUSTED_MODEL=" (option 'agent-trusted-model))
          (string-append "AGENT_PRIVATE=" (join-strings (map expand-home agent-private-folders) ":")))
    (if (option 'agent-model) (list (string-append "AGENT_MODEL=" (option 'agent-model))) '())
+   (if (eq? (option 'agent-effort) 'default) '()
+       (list (string-append "AGENT_EFFORT=" (symbol->string (option 'agent-effort)))))
    (if (option 'agent-monthly-limit)
        (list (format "AGENT_MONTHLY_LIMIT=~a" (option 'agent-monthly-limit)))
        '())
@@ -180,7 +187,7 @@ line) then end the page."
   (let* ((m (string-match "\"path\"[ \t]*:[ \t]*\"(([^\"\\]|\\\\.)*)\"" args))
          (what (cond (m (abbreviate (match:substring m 1)))
                      ((string=? args "{}") "")
-                     ((> (string-length args) 80) (string-append (substring args 0 80) "…"))
+                     ((> (string-length args) 80) (string-append (substring args 0 80) "?"))
                      (else args)))
          (line (string-trim-both (string-append name " " what))))
     (string-append "`" (string-map (lambda (c) (if (memv c '(#\` #\newline)) #\' c)) line) "`")))
@@ -268,6 +275,14 @@ selection."
   "Choose the model of this folder's chats, as \"provider/model\" (written
 on the #+MODEL: line of its brief)."
   (agent-send (list 'model model (cons 'editor (editor-context)))))
+
+(define-command (agent-effort level)
+  "Set this folder's Responses effort: inherit, default, none, minimal,
+low, medium, high or xhigh. The model decides which levels it supports."
+  (let ((editor (editor-context)))
+    (agent-send (list 'effort level
+                      (cons 'editor (if (and (agent-page? editor) (pair? agent-pending-editor))
+                                        agent-pending-editor editor))))))
 
 (define-command (agent-new-chat)
   "Start a new chat in this folder: the brief is brought up to date, the
@@ -417,7 +432,7 @@ was running continues from its saved chat when you ask again."
 
 ;; The status line: add agent to set-status-line! to see it. It shows the
 ;; folder's model, the size and cost of its chat, and what the month cost
-;; when there is a limit: "glm-5.1 12k $0.04", "agent… gpt-5.2 48k $0.31
+;; when there is a limit: "glm-5.1 12k $0.04", "agent? gpt-5.2 48k $0.31
 ;; month $12.10/50".
 (define agent-status '())               ; from the harness's (status ...) events
 
@@ -428,7 +443,7 @@ was running continues from its saved chat when you ask again."
 (define-status-segment (agent)
   (let ((model (agent-status-ref 'model)))
     (if (not model)
-        (if agent-busy? "agent…" "")
+        (if agent-busy? "agent?" "")
         (let* ((short (let ((i (string-index model #\/)))
                         (if i (substring model (+ i 1) (string-length model)) model)))
                (tokens (or (agent-status-ref 'tokens) 0))
@@ -437,7 +452,7 @@ was running continues from its saved chat when you ask again."
                (jobs (or (agent-status-ref 'jobs) 0)))
           (join-strings
            (filter (lambda (s) (not (string=? s "")))
-                   (list (if agent-busy? "agent…" "")
+                   (list (if agent-busy? "agent?" "")
                          (if (agent-status-ref 'private) (string-append short " (private)") short)
                          (if (> tokens 0) (format "~ak" (quotient (+ tokens 500) 1000)) "")
                          (if (and cost (> tokens 0))
