@@ -189,13 +189,33 @@ Other errors raise &model-error."
                               (output . ,(or (json-ref usage "output_tokens") 0))))
                     (openai . ,(scm->json-string (list->vector output)))))))
 
+;; guile-json 4.7.3 leaves some C0 characters (notably ESC in Guix
+;; progress output) literal. Escape only those left after serialization.
+(define (request-json value)
+  (let ((s (scm->json-string value)))
+    (define (control? c) (char<? c #\space))
+    (let ((first (string-index s control?)))
+      (if (not first) s
+          (call-with-output-string
+            (lambda (port)
+              (let loop ((start 0) (i first))
+                (if i
+                    (begin
+                      (display (substring s start i) port)
+                      (display "\\u00" port)
+                      (let ((n (char->integer (string-ref s i))))
+                        (when (< n 16) (display "0" port))
+                        (display (number->string n 16) port))
+                      (loop (+ i 1) (string-index s control? (+ i 1))))
+                    (display (substring s start) port)))))))))
+
 (define (openai-complete name key base-url idle-timeout request on-text)
   (let ((final #f))
     (post-sse (string-append base-url "/responses")
               `(("Authorization" . ,(string-append "Bearer " key))
                 ("Content-Type" . "application/json")
                 ("Accept" . "text/event-stream"))
-              (scm->json-string (request->openai name request))
+              (request-json (request->openai name request))
               (lambda (event data)
                 (let* ((obj (json-string->scm data))
                        (type (or (json-ref obj "type") event)))
@@ -302,7 +322,7 @@ alist of further request fields for this provider."
               `(("Authorization" . ,(string-append "Bearer " key))
                 ("Content-Type" . "application/json")
                 ("Accept" . "text/event-stream"))
-              (scm->json-string (request->chat name extra request))
+              (request-json (request->chat name extra request))
               (lambda (event data)
                 (if (string=? (string-trim-both data) "[DONE]")
                     (set! finished #t)
