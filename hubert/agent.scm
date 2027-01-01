@@ -108,6 +108,266 @@ the protocol of agent/serve.scm on stdin and stdout.")
 (define agent-pending-editor '())       ; what Alt+A saw, sent with the next message
 (define agent-notes '())                ; for the agent with the next message, newest first
 
+(use-modules (ice-9 regex))
+
+;;; Session Auto. Identity matters: turning off and back on while a
+;;; command is suspended must never revive the old permission.
+(define agent-auto #f)                  ; window, root, Git directory identity
+(define agent-origin #f)                ; captured with agent-pending-editor
+(define agent-auto-turn #f)
+(define agent-auto-awaiting #f)
+
+(define (agent-manual!)
+  (set! agent-auto #f)
+  (set! agent-origin #f)
+  (set! agent-auto-turn #f)
+  (set! agent-auto-awaiting #f))
+
+(define (agent-scope dir)
+  (false-if-exception
+   (let* ((w (window-id)) (root (project-root dir))
+          (git (lstat (string-append root "/.git"))))
+     (and (exact-integer? w) (not (equal? root "/"))
+          (equal? dir (canonicalize-path dir))
+          (or (equal? root dir) (string-prefix? (string-append root "/") dir))
+          (eq? 'directory (stat:type git))
+          (not (agent-blocked-path? root)) (not (agent-private-path? root))
+          (not (under? root (agent-chats-folder)))
+          (not (string-match "/[.](ssh|gnupg|config|local|aws)(/|$)" root))
+          (list w root (stat:dev git) (stat:ino git))))))
+
+(define (agent-editor-scope editor)
+  (false-if-exception
+   (let* ((file (assq 'file editor)) (folder (assq 'folder editor))
+          (p (and file (cadr file))))
+     (cond ((and p (not folder) (equal? p (canonicalize-path p))
+                 (not (agent-blocked-path? p)))
+            (agent-scope (path-parent p)))
+           ((and folder (not p)) (agent-scope (cadr folder)))
+           (else #f)))))
+
+(define (agent-check-scope!)
+  (when (and agent-auto
+             (not (false-if-exception
+                   (and (equal? agent-auto (agent-scope (current-directory*)))
+                        (let ((editor (editor-context)))
+                          (or (agent-page? editor)
+                              (equal? agent-auto (agent-editor-scope editor))))))))
+    (agent-manual!))
+  agent-auto)
+
+;; Even if a second switch has overtaken the first, the first event
+;; still invalidates the session. Only the chat page inherits a scope.
+(add-hook! 'current-changed
+  (lambda (path)
+    (when (and (agent-check-scope!) (not (equal? path agent-buffer))
+               (not (false-if-exception
+                     (and (equal? path (canonicalize-path path))
+                          (equal? agent-auto
+                                  (agent-scope (if (file-is-directory? path) path (path-parent path))))))))
+      (agent-manual!))))
+(add-hook! 'tick agent-check-scope!)
+
+(define-command (agent-toggle-edit-mode)
+  "Toggle AUTO for direct edits from this project and window. Never saves."
+  (cond ((or (not (defined? 'agent-call?)) (agent-call?)) #f)
+        (agent-auto (agent-manual!) (message "Agent: manual edits"))
+        ((or agent-busy?
+             (not (defined? 'answer-proposal-by-id)) (not (procedure? answer-proposal-by-id))
+             (not (defined? 'propose-for-agent)) (not (procedure? propose-for-agent)))
+         (message "Agent: AUTO unavailable"))
+        (else
+         (let ((editor (editor-context)))
+           (set! agent-auto (if (agent-page? editor) agent-origin (agent-editor-scope editor))))
+         (if (agent-check-scope!)
+             (message "Agent: AUTO in ~a" (cadr agent-auto))
+             (message "Agent: open a project file first")))))
+
+(define (agent-begin-turn! editor session)
+  (set! agent-auto-turn #f)
+  (if (and session (eq? session agent-auto) (not agent-busy?)
+           (not (agent-call?)) (equal? agent-origin session)
+           (equal? session (agent-editor-scope editor)) (agent-check-scope!))
+      (set! agent-auto-awaiting (list 'turn))
+      (agent-manual!))
+  (set! agent-origin #f))
+
+(define (agent-check-chat! notebook)
+  (when agent-auto
+    (let ((root (cadr agent-auto)) (home (home-directory)))
+      (if (and agent-auto-awaiting (not agent-chat-private?) (agent-check-scope!)
+               (equal? notebook
+                       (string-append (agent-chats-folder)
+                                      (if (string-prefix? (string-append home "/") root)
+                                          (substring root (string-length home))
+                                          (string-append "/root" root)))))
+          (set! agent-auto-turn agent-auto-awaiting)
+          (agent-manual!)))
+    (set! agent-auto-awaiting #f)))
+
+(define (agent-live? turn)
+  (and turn (eq? turn agent-auto-turn) agent-busy? (agent-check-scope!)))
+
+;; Bound both Git time and output. Compare the raw blob (no filters,
+;; external diffs or stat cache) with BOTH index and HEAD. Run in a
+;; child Guile under timeout; never wait for Git in Hubert.
+(define agent-clean-program
+  '(begin
+     (use-modules (ice-9 popen) (ice-9 textual-ports) (ice-9 regex))
+     (define root (cadr (command-line)))
+     (define file (caddr (command-line)))
+     (define (git . args)
+       (let* ((p (apply open-pipe* OPEN_READ "git" "--literal-pathspecs"
+                        "--no-optional-locks" "--no-replace-objects" "--no-lazy-fetch"
+                        "-c" "core.fsmonitor=false" "-C" root args))
+              (s (get-string-n p 1024)))
+         (unless (and (zero? (close-pipe p)) (string? s) (< (string-length s) 1024))
+           (exit 1))
+         s))
+     (let* ((hash (git "hash-object" "--no-filters" "--" file))
+            (oid (string-drop-right hash 1)))
+       (unless (and (string-match "^([0-9a-f]{40}|[0-9a-f]{64})$" oid)
+                    (equal? (git "rev-parse" "--show-toplevel") (string-append root "\n"))
+                    (equal? (git "ls-files" "-v" "--stage" "--" file)
+                            (string-append "H 100644 " oid " 0\t" file "\n"))
+                    (equal? (git "ls-tree" "HEAD" "--" file)
+                            (string-append "100644 blob " oid "\t" file "\n")))
+         (exit 1)))
+     (display "clean\n")))
+
+(define agent-check-id 810000)
+(define agent-check #f)
+(define agent-clean? #f)
+(define agent-deadline 0)
+
+(define (agent-check-git root file finish)
+  (set! agent-check-id (+ agent-check-id 1))
+  (set! agent-clean? #f)
+  (set! agent-deadline (+ (now-ms) 3000))
+  (process-start agent-check-id "env" "-i" (string-append "PATH=" (getenv "PATH"))
+                 "GIT_CONFIG_NOSYSTEM=1" "GIT_TERMINAL_PROMPT=0" "LC_ALL=C"
+                 "timeout" "-k" "1" "2" "guile" "--no-auto-compile" "-c"
+                 (format "~s" agent-clean-program) root file)
+  (set! agent-check finish))
+
+(add-hook! 'process-output
+  (lambda (id line)
+    (when (and agent-check (eqv? id agent-check-id))
+      (set! agent-clean? (if (or agent-clean? (not (equal? line "clean"))) 'invalid #t)))))
+
+(define (agent-finish-check! ok?)
+  (let ((finish agent-check))
+    (set! agent-check #f)
+    (finish ok?)))
+
+(add-hook! 'process-exit
+  (lambda (id code)
+    (when (and agent-check (eqv? id agent-check-id))
+      (agent-finish-check! (and (eqv? code 0) (eq? agent-clean? #t)
+                                (< (now-ms) agent-deadline))))))
+(add-hook! 'tick
+  (lambda ()
+    (when (and agent-check (>= (now-ms) agent-deadline))
+      (process-stop agent-check-id)
+      (agent-finish-check! #f))))
+
+;; Positive list of simple paths and edits, then veto risky contexts in
+;; BOTH versions (including tokens assembled across the replacement).
+(define (agent-risk? s)
+  (string-match
+   (string-append "secret|credential|password|passwd|token|key|auth|private|passphrase|certificate|"
+                  "config|settings|permission|grant|command|#:ai|agent-call|ai-call|ai-tools|"
+                  "allow|deny|privilege|capabilit|define-option|set-option|bind!|acl|consent|"
+                  "guix|package|flake|guile|init[.]|rc[.]scm|[.]env|api[_-]?key|encrypt|"
+                  "manifest|profile|environment|policy|access|sudo|chmod|chown|"
+                  "system[*! (]|spawn|exec|shell|process-|eval|hook|sandbox|trust|#!|begin_src|load |open-pipe|run-|curl |wget ")
+   (string-downcase s)))
+
+(define (agent-file-stamp root path)
+  (let* ((rel (substring path (+ 1 (string-length root)))) (s (lstat path)))
+    (and (string-prefix? (string-append root "/") path)
+         (string-match "^([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.](scm|md|txt|org)$" rel)
+         (not (string-match "(^|/)(agents?|claude|hubert|ai|tools?|prompts?|brief|env|pass|keys?|ssh|system|home|host|build|setup)[./]"
+                            (string-downcase rel)))
+         (not (agent-risk? rel)) (not (agent-blocked-path? path))
+         (not (agent-private-path? path))
+         (equal? path (canonicalize-path path))
+         (equal? agent-auto (agent-scope (path-parent path)))
+         (eq? 'regular (stat:type s)) (= 1 (stat:nlink s))
+         (= #o644 (stat:perms s)) (< 0 (stat:size s) 65536)
+         (list (stat:dev s) (stat:ino s) (stat:size s)
+               (stat:ctime s) (stat:ctimensec s)))))
+
+(define (agent-snapshot turn path old new)
+  (and (agent-live? turn)
+       (not (equal? old new)) (not (string-null? (string-trim-both old)))
+       (every (lambda (s) (and (< (string-length s) 512)
+                               (string-match "^[A-Za-z0-9 ,._-]+$" s))) (list old new))
+       (let* ((root (cadr agent-auto)) (stamp (agent-file-stamp root path))
+              (before (and stamp (call-with-input-file path
+                                   (lambda (port)
+                                     (set-port-encoding! port "UTF-8")
+                                     (set-port-conversion-strategy! port 'error)
+                                     ((@ (ice-9 textual-ports) get-string-n) port 65536)))))
+              (at (and before (string-contains before old)))
+              (after (and at (string-append (substring before 0 at) new
+                                            (substring before (+ at (string-length old)))))))
+         (and at (not (string-contains before old (+ at 1)))
+              (not (string-index before #\nul))
+              (not (agent-risk? before)) (not (agent-risk? after))
+              (equal? before (or (buffer-text path) before))
+              (list turn root path old new stamp before after)))))
+
+;; Revalidate on both sides of the asynchronous Git check. Hubert makes
+;; the final check atomically with removing the marks, not another edit.
+(define (agent-try-answer id finish turn root path old new stamp before after)
+  (define (unchanged?)
+    (and (agent-live? turn)
+         (equal? stamp (agent-file-stamp root path))
+         (equal? after (buffer-text path))))
+  (define (checked clean?)
+    (finish
+     (false-if-exception
+      (and clean? (unchanged?)
+           (equal? (answer-proposal-by-id id #t before) (list path old new new #t))
+           (cons 'ok (format "AUTO accepted proposal ~a in ~a (not saved)." id path))))))
+  (and (exact-integer? id) (> id 0) (unchanged?) (not agent-check)
+       (begin (agent-check-git root (substring path (+ 1 (string-length root))) checked) #t)))
+
+;; Observe only the dynamic extent of this direct ai-call, including
+;; across Hubert's suspend/resume. Do not replace the registered command,
+;; parse its prose, or re-run a proposal to get its number.
+(define agent-observe (make-parameter #f))
+(when (defined? 'propose-for-agent)
+  (let ((original propose-for-agent))
+    (set! propose-for-agent
+          (lambda (path old new)
+            (let* ((observe (agent-observe))
+                   (record (and observe (false-if-exception (observe path old new))))
+                   (id (original path old new)))
+              (when record (record id))
+              id)))))
+
+(define (agent-call id name args)
+  (let ((turn agent-auto-turn) (process agent-process)
+        (count 0) (snapshot #f) (number #f))
+    (define (observe path old new)
+      (set! count (+ 1 count))
+      (and (= count 1) (= 3 (length args)) (string? (assoc-ref args "path"))
+           (equal? old (assoc-ref args "old")) (equal? new (assoc-ref args "new"))
+           (begin
+             (set! snapshot (agent-snapshot turn path old new))
+             (lambda (id) (set! number id)))))
+    (let ((r (parameterize ((agent-observe (and turn (equal? name "propose-edit") observe)))
+               (ai-call name args))))
+      (define (finish accepted)
+        (when (= process agent-process)
+          (let ((result (or accepted r)))
+            (agent-send (list 'result id (car result) (cdr result))))))
+      (unless (and snapshot (= count 1) (eq? 'ok (car r))
+                   (false-if-exception (apply agent-try-answer number finish snapshot)))
+        (finish #f)))))
+
 (add-hook! 'proposal-answered
   (lambda (note) (set! agent-notes (cons note agent-notes))))
 
@@ -187,7 +447,7 @@ line) then end the page."
   (let* ((m (string-match "\"path\"[ \t]*:[ \t]*\"(([^\"\\]|\\\\.)*)\"" args))
          (what (cond (m (abbreviate (match:substring m 1)))
                      ((string=? args "{}") "")
-                     ((> (string-length args) 80) (string-append (substring args 0 80) "?"))
+                     ((> (string-length args) 80) (string-append (substring args 0 80) "…"))
                      (else args)))
          (line (string-trim-both (string-append name " " what))))
     (string-append "`" (string-map (lambda (c) (if (memv c '(#\` #\newline)) #\' c)) line) "`")))
@@ -224,13 +484,16 @@ with Ctrl+Enter."
   (let ((editor (editor-context)))
     (agent-page!)
     (unless (agent-page? editor)
+      (set! agent-origin (and (defined? 'agent-call?) (not (agent-call?)) (agent-editor-scope editor)))
+      (when (and agent-origin (defined? (quote output-folder))) (output-folder agent-buffer (cadr agent-origin)))
       (set! agent-pending-editor editor)
       (agent-write (agent-about editor)))
     (agent-turn-to-page)))
 
 (define-command (agent-send-input)
   "Send what you wrote on the *agent* page."
-  (let* ((typed (output-take-input agent-buffer))
+  (let* ((session agent-auto)
+         (typed (output-take-input agent-buffer))
          (text (string-trim-both typed)))
     (if (string=? text "")
         (message "Agent: write a question after the >")
@@ -238,6 +501,7 @@ with Ctrl+Enter."
                           agent-pending-editor
                           (append agent-pending-editor
                                   (list (cons 'notes (reverse agent-notes)))))))
+          (agent-begin-turn! editor session)
           (set! agent-pending-editor '())
           (set! agent-notes '())
           (agent-track! typed)
@@ -256,6 +520,7 @@ is in, a new line below elsewhere."
 
 (define-command (agent-stop)
   "Stop the agent's turn at once."
+  (agent-manual!)
   (if agent-busy?
       (agent-send '(stop))
       (message "Agent: nothing to stop")))
@@ -288,6 +553,7 @@ low, medium, high or xhigh. The model decides which levels it supports."
   "Start a new chat in this folder: the brief is brought up to date, the
 chat goes to the notebook's old/ folder, and the next question starts from
 the brief alone."
+  (agent-manual!)
   (if agent-busy?
       (message "Agent: a turn is running; stop it first (agent-stop)")
       (begin
@@ -326,7 +592,9 @@ you are in, else this folder's newest. Edit its diff.patch first to take less."
 (define-command (agent-restart)
   "End the harness; it starts again with the next question. A turn that
 was running continues from its saved chat when you ask again."
+  (agent-manual!)
   (process-stop agent-process)
+  (set! agent-process (+ agent-process 1))
   (set! agent-running? #f)
   (set! agent-busy? #f)
   (message "Agent stopped"))
@@ -345,6 +613,9 @@ was running continues from its saved chat when you ask again."
   ((if (defined? 'propose-for-agent) propose-for-agent propose) path old new))
 
 (define (agent-event datum)
+  (when (memq (car datum) '(done error stopped new-chat))
+    (set! agent-auto-turn #f) (set! agent-auto-awaiting #f))
+  (when (memq (car datum) '(new-chat queued)) (agent-manual!))
   (case (car datum)
     ((text)
      (when agent-tool-last?
@@ -375,7 +646,8 @@ was running continues from its saved chat when you ask again."
      (agent-end-turn! (format "[stopped: ~a]" (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
     ((status) (set! agent-status (cdr datum)))
-    ((chat) (set! agent-chat-private? (and (caddr datum) #t)))
+    ((chat) (set! agent-chat-private? (and (caddr datum) #t))
+            (agent-check-chat! (cadr datum)))
     ((new-chat)
      (agent-page!)
      (agent-end-turn! "[new chat, from the brief]")
@@ -401,9 +673,7 @@ was running continues from its saved chat when you ask again."
     ((call)
      ;; The agent calls a command: Hubert checks and runs it (ai-call), and
      ;; may ask you first.
-     (let* ((id (cadr datum))
-            (r (ai-call (caddr datum) (cadddr datum))))
-       (agent-send (list 'result id (car r) (cdr r)))))
+     (agent-call (cadr datum) (caddr datum) (cadddr datum)))
     ((confirm)
      (let ((yes (confirm "The agent asks" (caddr datum) "Go on")))
        (agent-send (list 'answer (cadr datum) yes))))
@@ -420,6 +690,8 @@ was running continues from its saved chat when you ask again."
 (add-hook! 'process-exit
   (lambda (id code)
     (when (eqv? id agent-process)
+      (agent-manual!)
+      (set! agent-process (+ agent-process 1))
       (set! agent-running? #f)
       (when agent-busy?
         (set! agent-busy? #f)
@@ -440,7 +712,7 @@ was running continues from its saved chat when you ask again."
 
 (define (agent-money x) (format "$~,2f" x))
 
-(define-status-segment (agent)
+(define (agent-status-text)
   (let ((model (agent-status-ref 'model)))
     (if (not model)
         (if agent-busy? "agent?" "")
@@ -463,6 +735,9 @@ was running continues from its saved chat when you ask again."
                              "")
                          (if (> jobs 0) (format "jobs ~a" jobs) "")))
            " ")))))
+
+(define-status-segment (agent)
+  (string-append (if agent-auto "AUTO " "") (agent-status-text)))
 
 ;; The numbers follow the folder you are in, while the harness runs: at
 ;; once when what you look at changes (current-changed), and on the tick.

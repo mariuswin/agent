@@ -42,6 +42,40 @@ one undo takes the whole change back. A change that would give the agent more to
 also when it comes from a job. The agent hears your answers, and
 what you changed, with your next message.
 
+## Session Auto
+
+By default every proposal waits for you. In a Git project you trust, run
+`agent-toggle-edit-mode` from the palette while idle. There is no new
+key. The `agent` status segment shows **AUTO**. Ask from a project file
+or folder with `agent-ask` for each turn. You can also toggle on the chat
+page after invoking `agent-ask`. The command is not an agent tool.
+
+The window and project come from Hubert, not the tool arguments. The
+harness must confirm the matching non-private notebook for that turn.
+Switching projects or windows, sending without that origin, queueing a
+question, stopping, starting a new chat or restarting clears Auto. Run
+the toggle again to turn it off yourself. Nothing is persisted.
+
+Only simple direct `propose-edit` replacements qualify: short single-line
+text in small tracked `.scm`, `.txt`, `.md` or `.org` files, one exact
+match, ordinary non-executable files without links, with buffer, disk,
+Git index and HEAD in agreement. Sensitive files, configuration, commands,
+permissions, jobs and uncertain cases stay on the normal review path.
+The Git check runs asynchronously with a timeout; it needs Guile, Git and
+GNU coreutils on PATH. Missing support means manual review.
+
+Hubert still checks the tool, paths and grants and makes one ordinary
+proposal. Auto only removes its marks via
+`(answer-proposal-by-id id #t expected-before)`, with the complete original
+text. Older Hubert without this operation stays manual. A stale proposal
+or a change while checking does not trigger a retry or a cursor action.
+An accepted edit is reported immediately, is **not saved**, and one undo
+still takes it back. Auto grants no tools and changes no consent dialogs.
+
+Offline tests: `guix shell guile git coreutils -- guile --no-auto-compile -s tests/hubert.scm`.
+Set `HUBERT` to a Hubert source checkout to include its real Scheme command
+registry and grant checks; otherwise the Auto tests can use editor stubs.
+
 ## Reasoning effort
 
 For ChatGPT and OpenAI, set `(set-option! 'agent-effort 'high)` and run

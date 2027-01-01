@@ -1,16 +1,18 @@
 ;;; hubert/agent.scm against Hubert's own Scheme, with the editor played
 ;;; by stubs (as in Hubert's scheme/tests/run.scm). HUBERT is Hubert's
-;;; checkout (default ~/Sync/Code/hubert); without it these tests are skipped.
+;;; checkout (default ~/Sync/Code/hubert); without it only the offline Auto tests run.
 ;;; Run: guile --no-auto-compile -s tests/hubert.scm  (make check runs it)
 
 (use-modules (srfi srfi-64) (ice-9 match))
 
 (define hubert (or (getenv "HUBERT")
-                   (string-append (getenv "HOME") "/Sync/Code/hubert")))
+                   (string-append (or (getenv "HOME") "") "/Sync/Code/hubert")))
 (define here (dirname (current-filename)))
 
+(unless (zero? (system* "guile" "--no-auto-compile" "-s" (string-append here "/auto.scm"))) (exit 1))
+
 (unless (file-exists? (string-append hubert "/scheme/hubert/core.scm"))
-  (display "tests/hubert.scm: no Hubert checkout; skipped\n")
+  (display "tests/hubert.scm: no Hubert checkout; Auto ran with stubs, skipping integration tests\n")
   (exit 0))
 
 (define tmp (string-append (or (getenv "TMPDIR") "/tmp") "/schemer-hubert-test-" (number->string (getpid))))
