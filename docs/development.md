@@ -21,7 +21,8 @@
 ## Tests
 
 ```sh
-nix develop -c make check
+dev make check
+dev python3 tests/serve-smoke.py
 ```
 
 They run the loop against a small mock server, dropped and stalled
