@@ -7,7 +7,7 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
-      libs = pkgs: [ pkgs.guile-gnutls pkgs.guile-json ];
+      libs = pkgs: [ pkgs.guile-gnutls pkgs.guile-gcrypt pkgs.guile-json ];
     in {
       # `nix run .` (or `nix run . -- --serve`) runs bin/agent with its
       # Guile libraries.

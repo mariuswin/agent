@@ -26,10 +26,10 @@
     (if f (path-parent (path-parent f)) (string-append (home-directory) "/Sync/Code/schemer"))))
 
 (define-option agent-provider 'openai
-  "The provider of models named without one (\"gpt-5.2\"): openai (GPT),
+  "The provider of models named without one (\"gpt-5.2\"): openai (API), chatgpt (plan),
 openrouter, redpill (the TEE provider), zai, ollama or llamacpp (local
 servers). Takes effect when the harness starts next (agent-restart)."
-  '(openai openrouter redpill zai ollama llamacpp))
+  '(openai chatgpt openrouter redpill zai ollama llamacpp))
 
 (define-option agent-model #f
   "The model of a folder whose brief names none, as \"provider/model\"

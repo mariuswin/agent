@@ -59,6 +59,8 @@ export OPENAI_API_KEY=...
 nix run github:mariuswin/schemer -- "What does flake.nix set up?"
 ```
 
+To use a ChatGPT subscription, see [Continue with ChatGPT](docs/terminal.md#continue-with-chatgpt).
+
 Other models, and where the keys come from:
 [docs/terminal.md](docs/terminal.md).
 

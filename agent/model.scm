@@ -97,7 +97,8 @@ Other errors raise &model-error."
   (%make-model
    name full-name
    (lambda (request on-text)
-     (openai-complete name key base-url idle-timeout request on-text))))
+     (openai-complete name (if (procedure? key) (key) key)
+                      base-url idle-timeout request on-text))))
 
 (define (tool->openai tool)
   (match tool

@@ -12,6 +12,7 @@
 
 (define-module (agent providers)
   #:use-module (agent model)
+  #:use-module (agent chatgpt)
   #:use-module (agent store)
   #:use-module (ice-9 match)
   #:use-module (ice-9 popen)
@@ -30,6 +31,7 @@
 ;; key-variable #f: no key (a local server).
 (define providers
   `((openai "OPENAI_API_KEY" "gpt-5.2" "https://api.openai.com/v1" responses ())
+    (chatgpt #f "auto" "https://api.openai.com/v1" responses ())
     (openrouter "OPENROUTER_API_KEY" "openai/gpt-5.2" "https://openrouter.ai/api/v1" chat
                 ((usage . ((include . #t)))))
     (redpill "REDPILL_API_KEY" "phala/deepseek-flash-uncensored-latest"
@@ -146,6 +148,10 @@ key)."
                   name (provider-names)))))
     ((provider . model)
      (match (assq provider providers)
+       (('chatgpt _ _ url _ _)
+        (let ((slug (if (string=? model "auto") (chatgpt-default-model) model)))
+          (make-openai-model #:name slug #:key chatgpt-token #:base-url url
+                             #:full-name (string-append "chatgpt/" slug))))
        ((_ var _ url adapter extra)
         (let ((key (provider-key provider))
               (url (base-url provider url))

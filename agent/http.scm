@@ -27,7 +27,7 @@
             http-error-status http-error-body
             &cancelled make-cancelled cancelled?
             current-cancel
-            post-sse))
+            post-sse http-text))
 
 (define-exception-type &network-error &error
   make-network-error network-error?
@@ -74,9 +74,9 @@
               (apply throw args)
               (loop (cdr addresses))))))))
 
-(define (request-bytes uri headers body)
+(define* (request-bytes uri headers body #:optional (method "POST"))
   (let ((head (string-append
-               "POST " (or (uri-path uri) "/")
+               method " " (or (uri-path uri) "/")
                (if (uri-query uri) (string-append "?" (uri-query uri)) "")
                " HTTP/1.1\r\n"
                "Host: " (uri-host uri) "\r\n"
@@ -147,7 +147,7 @@ end-of-file object."
       (format #f "~a: ~s" (exception-kind e) (exception-args e))
       (format #f "~s" e)))
 
-(define* (post-sse url headers body on-event #:key (idle-timeout 60))
+(define* (post-sse url headers body on-event #:key (idle-timeout 60) (method "POST"))
   "POST BODY (a string) to URL with HEADERS (an alist of strings) and call
 (ON-EVENT name data) for each server-sent event of the answer. Returns when
 the server closes the stream."
@@ -191,7 +191,7 @@ the server closes the stream."
                                 (false-if-exception (shutdown sock 2)))
                                (else (usleep 100000) (loop))))))))
             (set! port (if https? (tls-wrap sock (uri-host uri)) sock))
-            (put-bytevector port (request-bytes uri headers (string->utf8 body)))
+            (put-bytevector port (request-bytes uri headers (string->utf8 body) method))
             (force-output port)
             (let* ((response (read-response port))
                    (status (response-code response))
@@ -206,16 +206,20 @@ the server closes the stream."
                       (let ((bv (get-bytevector-all body-port)))
                         (if (eof-object? bv) "" (utf8->string bv)))
                       ""))))
-              (unless body-port
-                (network-error "answer without a body"))
-              ;; Guile's chunked port fills its whole buffer before it
-              ;; returns; unbuffered, each event is read as it arrives.
-              (setvbuf body-port 'none)
-              (read-sse body-port touch on-event)
+              (when on-event
+                (unless body-port
+                  (network-error "answer without a body"))
+                ;; Guile's chunked port fills its whole buffer before it
+                ;; returns; unbuffered, each event is read as it arrives.
+                (setvbuf body-port 'none)
+                (read-sse body-port touch on-event))
               (when (cancel?)
                 (raise-exception (make-cancelled)))
               (when (atomic-box-ref timed-out)
-                (network-error "timed out"))))
+                (network-error "timed out"))
+              (unless on-event
+                (let ((bv (and body-port (get-bytevector-all body-port))))
+                  (if (bytevector? bv) (utf8->string bv) "")))))
           #:unwind? #t))
       (lambda ()
         (atomic-box-set! done #t)
@@ -223,3 +227,6 @@ the server closes the stream."
         (when port (false-if-exception (close-port port)))
         (when (and sock (not (eq? sock port)))
           (false-if-exception (close-port sock)))))))
+
+(define* (http-text url #:optional (headers '()) body)
+  (post-sse url headers (or body "") #f #:method (if body "POST" "GET")))

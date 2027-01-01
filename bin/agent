@@ -27,12 +27,12 @@
     (set! %load-path (cons root %load-path))))
 
 (use-modules (agent loop) (agent model) (agent store) (agent context) (agent serve)
-             (agent providers) (agent notebook) (agent costs) (agent import) (agent jobs)
+             (agent chatgpt) (agent providers) (agent notebook) (agent costs) (agent import) (agent jobs)
              (ice-9 rdelim) (ice-9 match) (ice-9 format) (ice-9 popen)
              (ice-9 textual-ports) (srfi srfi-1))
 
 (define (usage)
-  (display "usage: agent [--chat FILE] [QUESTION ...] | --serve | --import-pi [--dry-run] [HUB]\n"
+  (display "usage: agent [--chat FILE] [QUESTION ...] | --serve | --chatgpt login|models|logout | --import-pi [--dry-run] [HUB]\n"
            (current-error-port))
   (exit 2))
 
@@ -93,6 +93,7 @@
   (agent-script (canonicalize-path (car args)))
   (let loop ((args (cdr args)) (file #f) (serve? #f))
     (match args
+      (("--chatgpt" action) (exit (chatgpt-command action)))
       (("--job" dir)
        (run-job! (canonicalize-path dir))
        (exit 0))
