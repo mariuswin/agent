@@ -98,7 +98,6 @@ the protocol of agent/serve.scm on stdin and stdout.")
   (agent-start!)
   (process-send agent-process (string-append (format "~s" datum) "\n")))
 
-(define agent-page-ready? #f)
 (define agent-pending-editor '())       ; what Alt+A saw, sent with the next message
 (define agent-notes '())                ; for the agent with the next message, newest first
 
@@ -108,8 +107,8 @@ the protocol of agent/serve.scm on stdin and stdout.")
 (define (agent-page!)
   ;; The chat page: earlier questions and answers are protected, you type
   ;; after the last "> ", and answers go in above what you type.
-  (unless agent-page-ready?
-    (set! agent-page-ready? #t)
+  ;; Each window owns its buffers. Closing the page also drops its input.
+  (unless (output-typed agent-buffer)
     (output-buffer agent-buffer)
     (when (defined? 'output-type) (output-type agent-buffer "agent.md"))
     (output-input agent-buffer)
