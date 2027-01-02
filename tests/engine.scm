@@ -32,6 +32,68 @@
   (test-equal "closed call pairs" '() (pending-calls (chat-messages chat)))
   (test-equal "durable transcript" (chat-messages chat) (load-messages (chat-file chat))))
 
+;; Hubert used to spend reply twelve reporting failure even when calls
+;; remained. Check the real tool availability, not just the request count.
+(let* ((n 0)
+       (chat (fixture (lambda (req stream)
+                        (set! n (1+ n))
+                        (when (= n 12)
+                          (test-assert "tools on reply twelve" (pair? (cadr req))))
+                        (if (<= n 13) (reply (call (number->string n))) (reply))))))
+  (test-equal "no default response cutoff" 'settled (run-agent! chat #:editor? #t))
+  (test-equal "all thirteen calls executed" 13 (length (results (chat-messages chat)))))
+
+(let* ((n 0) (reason #f)
+       (chat (fixture (lambda (req stream)
+                        (set! n (1+ n))
+                        (if (pair? (cadr req)) (reply (call (number->string n))) (reply))))))
+  (test-equal "unbounded replies still have a finite tool budget" 'limited
+    (run-agent! chat #:editor? #t
+                #:emit (lambda (kind . rest) (when (eq? kind 'limit) (set! reason (car rest))))))
+  (test-equal "forty tools then one report" 41 n)
+  (test-assert "accurate stop reason" (string-prefix? "Tool budget" reason)))
+
+(let* ((n 0) (reason #f)
+       (chat (fixture (lambda _
+                        (set! n (1+ n))
+                        (reply (call (number->string n) "missing"))))))
+  (run-agent! chat #:editor? #t
+              #:emit (lambda (kind . rest) (when (eq? kind 'limit) (set! reason (car rest)))))
+  (test-equal "repeated failure guard remains" 3 n)
+  (test-equal "failure identifies the tool" "missing failed 3 times." reason))
+
+;; No cached results. Different overlapping ranges need to be recognized,
+;; and a changed buffer at the same offset must still reach the model.
+(define read-count 0)
+(define-tool "read-file" "test only" '()
+  (lambda (args)
+    (set! read-count (1+ read-count))
+    (case read-count
+      ((1) "one\ntwo\nthree\nfour\nfive\n[lines 1-5 of 6; read on with offset 6]")
+      ((2) "two\nthree\nfour\nfive\n[lines 2-5 of 6; read on with offset 6]")
+      (else "changed\ncontent"))))
+(define (read-call id offset)
+  `((id . ,id) (name . "read-file")
+    (args . ,(format #f "{\"path\":\"a\",\"offset\":~a}" offset))))
+(let* ((stage 0)
+       (chat (fixture
+              (lambda (req stream)
+                (set! stage (1+ stage))
+                (case stage
+                  ((1) (reply (read-call "a" 1)))
+                  ((2) (reply (read-call "b" 2)))
+                  ((3)
+                   (test-assert "overlap across offsets prompts progress"
+                     (string-contains (car req) "repeated unchanged"))
+                   (reply (read-call "c" 2)))
+                  ((4)
+                   (test-assert "changed content clears warning"
+                     (not (string-contains (car req) "repeated unchanged")))
+                   (test-equal "latest draft" "changed\ncontent" (output (last (caddr req))))
+                   (reply)))))))
+  (run-agent! chat #:editor? #t #:tools '("read-file"))
+  (test-equal "no stale cache" 3 read-count))
+
 (define count 0)
 (define-tool "probe" "test only" '() (lambda (_) (set! count (1+ count)) (make-string 4000 #\x)))
 (let ((chat (fixture (lambda (req stream)
@@ -73,6 +135,20 @@
     (run-agent! (fixture (lambda _ (error "offline failure")))
              #:emit (lambda args (set! events (cons args events)))))
   (test-equal "failure closes lifecycle" '(agent-end failed) (car events)))
+
+(let* ((n 0)
+       (chat (fixture
+              (lambda (req stream)
+                (set! n (1+ n))
+                (case n
+                  ((1) (apply reply (map (lambda (i) (call (number->string i) "probe")) (iota 7))))
+                  ((2)
+                   (test-equal "all seven fresh results survive a small output budget"
+                     (make-list 7 4000)
+                     (map (lambda (m) (string-length (output m))) (results (caddr req))))
+                   (reply)))))))
+  (run-agent! chat #:editor? #t #:output-budget 16000 #:tools '("probe")
+              #:steer (lambda () (if (= n 1) '("also verify") '()))))
 
 ;; Same disposable coding task after zero and forty previous results.
 ;; Both the edit and the test are fixed fixtures, never model-provided code.

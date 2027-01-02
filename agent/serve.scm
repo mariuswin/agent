@@ -10,7 +10,7 @@
 ;;;   (answer ID #t)                        (call ID NAME ARGS) run it, Hubert
 ;;;   (result ID STATUS DATA)               (retry N SECONDS REASON)
 ;;;   (stop)                                (confirm ID QUESTION)
-;;;   (model NAME (editor . CTX))           (queued)  (done)  (stopped)
+;;;   (model NAME (editor . CTX))           (queued)  (done [NOTICE])  (stopped)
 ;;;   (status (editor . CTX))               (error MESSAGE)  (note MESSAGE)
 ;;;   (notebook (editor . CTX))             (status (model . NAME) (tokens . N)
 ;;;   (job (task . T) (done-when . D)         (cost . $) (month . $) ...)
@@ -333,20 +333,24 @@
 
 (define (session-turn! name chat text editor)
   (define (append-input item) (add-message! chat (car item) (cdr item)))
-  (let ((nb (chat-notebook chat)))
+  (let ((nb (chat-notebook chat)) (notice #f))
     (emit 'chat nb (notebook-private? nb))
     (append-input (cons text editor))
     (dynamic-wind
       (lambda () (with-mutex queue-lock (set! session-accepting? #t)))
       (lambda ()
-        (let ((result (run-agent! chat #:compact-at 120000
+        (let ((result (run-agent! chat #:compact-at 224000 #:keep-recent 112000
+                        #:editor? #t #:output-budget 96000
                         #:tools (cons "guile_describe" (map tool-name (all-tools)))
                         #:on-retry (lambda args (apply emit 'retry args))
-                        #:stopped? stopped? #:emit session-event
+                        #:stopped? stopped?
+                        #:emit (lambda (kind . rest)
+                                 (if (eq? kind 'limit) (set! notice (car rest))
+                                     (apply session-event kind rest)))
                         #:steer take-queue! #:append-input append-input)))
           (case result
             ((settled) '(done))
-            ((limited) '(error "Run limit reached. Work may be incomplete."))
+            ((limited) (list 'done notice))
             (else '(stopped)))))
       (lambda ()
         ;; Close admission before draining. A stop or limit must never

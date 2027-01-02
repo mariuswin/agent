@@ -125,7 +125,8 @@ the protocol of agent/serve.scm on stdin and stdout.")
 (define (agent-live?)
   (and agent-busy? (eq? agent-auto-turn agent-auto) (agent-same-chat?)))
 
-(define (agent-manual!)
+(define* (agent-manual! #:optional reason)
+  (when (and agent-auto reason) (message "Schemer: Auto off (~a)" reason))
   (when (and agent-auto-turn (defined? 'cancel-run-scheme)
              (defined? 'run-scheme-waits) (assv-ref run-scheme-waits (window-id)))
     (cancel-run-scheme))
@@ -157,16 +158,19 @@ the protocol of agent/serve.scm on stdin and stdout.")
     (if (and (agent-same-chat?) (eq? agent-auto-awaiting agent-auto)
              (equal? notebook (car agent-view-key)))
         (set! agent-auto-turn agent-auto)
-        (agent-manual!)))
+        (agent-manual! "chat identity changed")))
   (set! agent-auto-awaiting #f))
 
 (define (agent-tools)
   (if (not (agent-same-chat?)) (ai-tools)
       (cons '("shell" "Auto: run COMMAND in the chat's folder as the user, including builds, Git and jj. No further confirmation. Exit status and last 24000 bytes returned." ("command"))
             (map (lambda (item)
-                   (if (equal? (car item) "propose-edit")
-                       (list (car item) "Auto: immediately replace unique OLD with NEW in PATH and save. Use empty OLD for a new or empty file. Never overwrite an unsaved draft." (caddr item))
-                       item))
+                   (cond
+                    ((equal? (car item) "propose-edit")
+                     (list (car item) "Auto: immediately replace unique OLD with NEW in PATH and save. Use empty OLD for a new or empty file. Never overwrite an unsaved draft." (caddr item)))
+                    ((equal? (car item) "run-scheme")
+                     (list (car item) "Auto: evaluate Guile CODE in running PART with its full rights and return output and values without further confirmation. Definitions last until PART exits. Use shell for commands and builds." (caddr item)))
+                    (else item)))
                  (ai-tools)))))
 
 ;; Children use Hubert's process group cleanup. Bound output before sending
@@ -194,7 +198,7 @@ the protocol of agent/serve.scm on stdin and stdout.")
 
 (add-hook! 'tick
   (lambda ()
-    (when (and agent-auto (not (output-typed agent-buffer))) (agent-manual!))
+    (when (and agent-auto (not (output-typed agent-buffer))) (agent-manual! "chat closed"))
     (when (and agent-child (>= (now-ms) agent-child-deadline))
       (agent-child 'exit 124))))
 (add-hook! 'process-output
@@ -269,7 +273,7 @@ the protocol of agent/serve.scm on stdin and stdout.")
   ;; after the last "> ", and answers go in above what you type.
   ;; Each window owns its buffers. Closing the page also drops its input.
   (unless (output-typed agent-buffer)
-    (agent-manual!)
+    (agent-manual! "chat reopened")
     (set! agent-view-key #f)
     (set! agent-view-stale? #t)
     (output-buffer agent-buffer)
@@ -341,12 +345,20 @@ line) then end the page."
 (define (agent-tool-line name args)
   ;; One line in code: the tool and the file it works on, else its
   ;; arguments cut short (the chat's file has them in full).
+  (define (number-field key)
+    (let ((match (string-match (string-append "\"" key "\"[ \t]*:[ \t]*\"?(-?[0-9]+)") args)))
+      (and match (match:substring match 1))))
   (let* ((m (string-match "\"path\"[ \t]*:[ \t]*\"(([^\"\\]|\\\\.)*)\"" args))
          (what (cond (m (abbreviate (match:substring m 1)))
                      ((string=? args "{}") "")
                      ((> (string-length args) 80) (string-append (substring args 0 80) "…"))
                      (else args)))
-         (line (string-trim-both (string-append name " " what))))
+         (offset (and m (equal? name "read-file") (number-field "offset")))
+         (limit (and m (equal? name "read-file") (number-field "limit")))
+         (line (string-trim-both
+                (string-append name " " what
+                               (if offset (string-append " offset=" offset) "")
+                               (if limit (string-append " limit=" limit) "")))))
     (string-append "`" (string-map (lambda (c) (if (memv c '(#\` #\newline)) #\' c)) line) "`")))
 
 (define agent-tool-last? #f)            ; is a tool's line the page's last?
@@ -411,7 +423,7 @@ line) then end the page."
 (define (agent-restore! generation notebook name rows pending)
   (when (= generation agent-view)
     (when (and agent-auto (not (equal? agent-view-key (cons notebook name))))
-      (agent-manual!))
+      (agent-manual! "chat changed"))
     (set! agent-view-loading? #f)
     (set! agent-live-jobs (map car pending))
     (let ((draft (output-typed agent-buffer)) (key (cons notebook name)))
@@ -515,7 +527,7 @@ is in, a new line below elsewhere."
 
 (define-command (agent-stop)
   "Stop the agent's turn at once."
-  (agent-manual!)
+  (agent-manual! "stopped")
   (if agent-busy?
       (agent-send '(stop))
       (message "Agent: nothing to stop")))
@@ -562,10 +574,10 @@ on the #+MODEL: line of its brief)."
   "Start a new chat in this folder: the brief is brought up to date, the
 chat goes to the notebook's old/ folder, and the next question starts from
 the brief alone."
-  (agent-manual!)
   (if agent-busy?
       (message "Agent: a turn is running; stop it first (agent-stop)")
       (begin
+        (agent-manual! "new chat")
         (message "Agent: starting a new chat")
         (agent-send (list 'new-chat (cons 'editor (agent-target)))))))
 
@@ -604,7 +616,7 @@ you are in, else this folder's newest. Edit its diff.patch first to take less."
 (define-command (agent-restart)
   "End the harness; it starts again with the next question. A turn that
 was running continues from its saved chat when you ask again."
-  (agent-manual!)
+  (agent-manual! "restart")
   (process-stop agent-process)
   (set! agent-process (+ agent-process 1))
   (set! agent-running? #f)
@@ -628,9 +640,10 @@ was running continues from its saved chat when you ask again."
   ((if (defined? 'propose-for-agent) propose-for-agent propose) path old new))
 
 (define (agent-event datum)
-  (when (memq (car datum) '(done error stopped new-chat))
-    (set! agent-auto-turn #f) (set! agent-auto-awaiting #f))
-  (when (memq (car datum) '(new-chat stopped error)) (agent-manual!))
+  (define revoked? (and agent-auto (memq (car datum) '(new-chat stopped error))))
+  (cond ((memq (car datum) '(new-chat stopped error)) (agent-manual!))
+        ((eq? (car datum) 'done)
+         (set! agent-auto-turn #f) (set! agent-auto-awaiting #f)))
   (case (car datum)
     ((history) (apply agent-restore! (cdr datum)))
     ((job-update) (apply agent-job-update! (cdr datum)))
@@ -649,19 +662,19 @@ was running continues from its saved chat when you ask again."
     ((done)
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (agent-end-turn! #f)
+     (agent-end-turn! (and (pair? (cdr datum)) (format "[~a]" (cadr datum))))
      (unless (agent-page? (editor-context))
        (message "Agent: the answer is in *agent*")))
     ((stopped)
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (agent-end-turn! "[stopped]")
+     (agent-end-turn! (if revoked? "[stopped, Auto off]" "[stopped]"))
      (message "Agent: stopped"))
     ((error)
      (when agent-view-loading? (agent-detach-view!))
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (agent-end-turn! (format "[stopped: ~a]" (cadr datum)))
+     (agent-end-turn! (format "[stopped~a: ~a]" (if revoked? ", Auto off" "") (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
     ((status) (set! agent-status (cdr datum)))
     ((chat) (set! agent-chat-private? (and (caddr datum) #t))
@@ -713,7 +726,7 @@ was running continues from its saved chat when you ask again."
 (add-hook! 'process-exit
   (lambda (id code)
     (when (eqv? id agent-process)
-      (agent-manual!)
+      (agent-manual! "service exited")
       (set! agent-process (+ agent-process 1))
       (set! agent-running? #f)
       (agent-detach-view!)
@@ -764,7 +777,10 @@ was running continues from its saved chat when you ask again."
            " ")))))
 
 (define-status-segment (agent)
-  (string-append (if agent-auto "AUTO " "") (agent-status-text)))
+  (string-append (cond ((agent-same-chat?) "AUTO ")
+                       ((and agent-view-key (not agent-view-stale?)) "MANUAL ")
+                       (else ""))
+                 (agent-status-text)))
 
 ;; The numbers follow the folder you are in, while the harness runs: at
 ;; once when what you look at changes (current-changed), and on the tick.

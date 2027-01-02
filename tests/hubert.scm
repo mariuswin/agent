@@ -137,6 +137,15 @@
             `(tool "read-file" ,(format "{\"path\": \"~a/a.md\"}" home))
             `(tool "propose-edit" ,(format "{\"old\": \"| `x` |\", \"path\":\"~a/a.md\"}" home))
             '(text "Done.") '(done)))
+  (test-equal "requested range distinguishes successive reads"
+    "`read-file a offset=76 limit=59`"
+    (agent-tool-line "read-file" "{\"path\": \"a\", \"limit\":59, \"offset\": 76}"))
+  (test-equal "tail offset"
+    "`read-file b offset=-12`"
+    (agent-tool-line "read-file" "{\"offset\":\"-12\",\"path\":\"b\"}"))
+  (test-equal "budget notice closes the turn normally"
+    "Done.\n\n[Tool budget reached.]\n\n> "
+    (events '(text "Done.") '(done "Tool budget reached.")))
   (test-equal "arguments without a path are cut short, without backticks"
     (string-append "`q " (make-string 80 #\') "…`")
     (agent-tool-line "q" (make-string 200 #\`)))

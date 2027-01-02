@@ -18,15 +18,22 @@ unknown outcome. Check the actual state before repeating an action.
 
 The same Guile engine handles Hubert, terminal and background turns.
 Hubert runs tools sequentially and accepts steering between batches.
-Each editor run has a budget of 12 model requests and 40 tool calls.
-The last request asks for a progress report with tools disabled.
-Repeated failures also stop a run. A model reporting completion still
-needs to show evidence for its claims.
+Each editor turn has 40 tool calls. There is no separate reply limit.
+After the last call the model gets one reply with tools disabled.
+Hubert shows a budget notice. Three failures of the same call also end
+the turn and identify the failing tool. Both leave the current chat's
+Auto setting intact. Background workers retain their own limits.
 
-Long sessions keep the full log on disk. Above 120,000 characters the
-engine summarizes older messages and retains about 24,000 recent
-characters, keeping tool calls with their answers. A failed summary
-leaves the previous checkpoint intact. Tool output has its own budget.
+Schemer refreshes the notebook brief and open tasks at the start of
+each editor turn. The original snapshot stays in the transcript.
+Above 224,000 characters the editor summarizes older messages and keeps
+about 112,000 recent characters together with their tool calls. A failed
+summary leaves the previous checkpoint intact. Tool output gets 96,000
+characters or enough to include the newest batch, whichever is larger.
+Individual reads are still paged. If at least three quarters of a page
+repeat lines seen at the same positions this turn, Schemer reminds the
+model to act on the evidence and save calls for verification. Each read
+still checks permissions and fetches the latest contents.
 
 ## Jobs
 

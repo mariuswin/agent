@@ -14,13 +14,24 @@ MODEL = r'''
    (lambda (request stream)
      (let* ((messages (caddr request)) (last (car (reverse messages)))
             (question (assq-ref (cdr last) 'text)))
-       (if (equal? question "read")
-           '(assistant (text . "") (calls ((id . "read1") (name . "read-file")
-                                           (args . "{\"path\":\"log\"}"))))
+       (cond
+         ((equal? question "fail")
+          '(assistant (text . "")
+             (calls ((id . "f1") (name . "missing") (args . "{}"))
+                    ((id . "f2") (name . "missing") (args . "{}"))
+                    ((id . "f3") (name . "missing") (args . "{}")))))
+         ((equal? question "read")
+          '(assistant (text . "") (calls ((id . "read1") (name . "read-file")
+                                          (args . "{\"path\":\"log\"}")))))
+         (else
+           (when (equal? question "continue")
+             (unless (and (string-contains (car request) "fresh brief")
+                          (not (string-contains (car request) "obsolete brief")))
+               (error "stale brief after restart")))
            (let ((text (format #f "seen ~a ~a" (length messages)
                                (or question (assq-ref (cdr last) 'output)))))
              (stream text)
-             `(assistant (text . ,text))))))))
+             `(assistant (text . ,text)))))))))
 (set! (@@ (agent serve) model-named) (lambda (_) model))
 (serve #:session "work")
 '''
@@ -57,6 +68,11 @@ def run(home, restart=False):
             send(ASK.format("continue"))
             assert 'seen 9 continue' in wait('text')
             wait("done")
+            send(ASK.format("fail"))
+            assert 'missing failed 3 times' in wait("done")
+            send(ASK.format("after limit"))
+            assert "after limit" in wait("text")
+            wait("done")
         else:
             send(ASK.format("read"))
             assert 'disk-page' in wait("call")
@@ -79,8 +95,12 @@ def run(home, restart=False):
 
 
 with tempfile.TemporaryDirectory() as home:
+    brief = Path(home) / "brief.org"
+    brief.write_text("obsolete brief")
     run(home)
+    brief.write_text("fresh brief")
     run(home, restart=True)
+    assert "obsolete brief" in (Path(home) / "session-work.scm").read_text().splitlines()[0]
     assert not (Path(home) / "current.scm").exists()
     assert "late" not in (Path(home) / "session-work.scm").read_text()
     # No host Git configuration or identity. The session still gets a backup.

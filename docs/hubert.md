@@ -21,8 +21,9 @@ are protected, and what you write while it answers stays under the
 answer. Alt+A from your code turns to the page and notes your selection,
 which goes with the next question. The page is Markdown, rendered as your
 `.md` files are (Hubert's `render-markup`, on in the paper flavour):
-tables, formulas, code and headings. A tool call is one line, the tool and
-the file it works on; the chat's file has it in full. `agent-show` turns to the page,
+tables, formulas, code and headings. Each tool call occupies one line.
+File reads show the requested offset and limit when supplied. The chat
+file keeps the full arguments. `agent-show` turns to the page,
 `agent-restart` ends the harness (options take effect when it starts
 again). The status segment `agent` shows the folder's model, the size and
 cost of its chat, the month against the limit, running jobs, and `agent?`
@@ -56,9 +57,11 @@ network services available to your account. Only use Auto with a trusted
 model and trusted inputs. The chat determines which requests have
 permission. It does not confine commands to a directory.
 
-The grant survives follow-up messages, including in the home notebook.
-Changing chats, stopping the turn, restarting Schemer or closing the
-chat clears it. Background workers still run in their isolated copies.
+The grant survives follow-up messages and tool budget notices, including
+in the home notebook. Changing chats, stopping the turn, a service error,
+restarting Schemer or closing the chat clears it. Look for **MANUAL** in
+the status line when the loaded chat requires approval. Background workers
+still run in their isolated copies.
 Turning Auto off cancels its active shell or file worker. It cannot
 undo completed actions or code already evaluated in the REPL.
 
