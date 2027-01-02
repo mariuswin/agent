@@ -438,14 +438,13 @@ a command the harness runs in the copy when the job is done, or empty."
 (define current-work (make-parameter #f))
 
 (define (work-path path)
+  ;; These tools run outside the sandbox, so PATH must really be in the
+  ;; copy: links followed, and no .. after a folder that does not exist.
   (let* ((work (current-work))
          (p (cond ((absolute-file-name? path) path)
                   (else (string-append work "/" path))))
-         (real (or (false-if-exception (canonicalize-path p))
-                   (let ((d (false-if-exception (canonicalize-path (dirname p)))))
-                     (and d (string-append d "/" (basename p))))
-                   p)))
-    (unless (under? real (canonicalize-path work))
+         (real (resolve-path p)))
+    (unless (and real (under? real (canonicalize-path work)))
       (tool-error "~a is outside the copy you work on (~a)." path work))
     real))
 
@@ -813,9 +812,17 @@ paths, and the changes that cannot be proposals, as text."
   (when (says-running? dir)
     (tool-error "the job ~a is still running" (job-title dir)))
   (let* ((folder (job-folder dir))
+         ;; The diff comes from where the job ran its own programs: a file
+         ;; it names must still be in the project.
+         (real-folder (or (resolve-path folder) folder))
+         (outside? (lambda (path)
+                     (let ((real (and (string? path) (not (absolute-file-name? path))
+                                      (resolve-path (string-append folder "/" path)))))
+                       (not (and real (under? real real-folder))))))
          (changes (parse-diff (read-text (string-append dir "/diff.patch")))))
     (values
      (filter-map (match-lambda
+                   (((? outside?) . _) #f)
                    ((path (? string? old) new) (list (string-append folder "/" path) old new))
                    (_ #f))
                  changes)
@@ -826,6 +833,7 @@ paths, and the changes that cannot be proposals, as text."
             (list (string-append "careful, this job is not finished work: " outcome))
             '()))
       (filter-map (match-lambda
+                    (((? outside? path) . _) (format #f "left out ~a: it is not in ~a" path folder))
                     ((path 'deleted) (format #f "delete ~a by hand" path))
                     ((path 'binary) (format #f "~a is binary; take it from the diff by hand" path))
                     (_ #f))

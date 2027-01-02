@@ -2,10 +2,9 @@
 
 What was decided since [the spec](<../Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>), and why.
 
-- **No window beside yours.** The chat is a page of its own. The agent
-  points by highlighting lines in your buffer or jumping there (Escape
-  returns), answers short questions in the margin, and splits the view
-  only when you ask.
+- **The assistant has one tab.** Alt+A finds it from any document. Hubert
+  shows a proposal in the document's window and keeps the draft in the
+  chat. Gliver arranges the windows and switches between them.
 - **Ctrl+Enter sends,** here and wherever text is sent.
 - **Hubert and the harness talk over pipes,** one Scheme datum per line,
   instead of a socket.
@@ -26,8 +25,8 @@ What was decided since [the spec](<../Agent spec one assistant, a brief per fold
   KeePassXC, each the first time a provider is used (not all at start:
   a model you never use asks for no key).
 - **Briefs, tasks and the inbox are Org,** not Markdown.
-- **The brief is part of the instructions,** stored as the chat's first
-  message, so it stays as it was when the chat started.
+- **The brief is part of the instructions.** The first message keeps the
+  original snapshot. Each editor turn refreshes the brief and open tasks.
 - **The notebook's own tools** (`edit-notebook`, `leave-note`) run in the
   harness, beside Hubert's commands: the harness writes only to its
   notebooks.

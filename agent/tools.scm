@@ -233,17 +233,16 @@ Hubert, in their order, followed by the tools defined with #:keep?.
 (define (set-extra-blocked! proc) (set! extra-blocked? proc))
 
 (define (blocked-path? path)
-  "Passwords do not exist for the agent: ~/pass and ~/.schemer are blocked in every tool,
-and private folders in a chat that is not private."
-  (let* ((pass (string-append (home-folder) "/pass"))
-         (credentials (string-append (home-folder) "/.schemer"))
-         (real (or (false-if-exception (canonicalize-path path)) path)))
-    (any (lambda (p) (or (string=? p pass)
-                         (string=? p credentials)
-                         (string-prefix? (string-append credentials "/") p)
-                         (string-prefix? (string-append pass "/") p)
-                         (extra-blocked? p)))
-         (list path real))))
+  "Keep Hubert's agent-never-reads defaults in the standalone tools too."
+  (let ((real (resolve-path path)))
+    (or (not real)
+        (any (lambda (name)
+               (let ((secret (expand-home name)))
+                 (or (under? path secret) (under? real secret)
+                     (and=> (resolve-path secret) (lambda (target) (under? real target))))))
+             '("~/pass" "~/.passage" "~/.ssh" "~/.gnupg" "~/.schemer" "~/history.scm"))
+        (extra-blocked? path)
+        (and (not (string=? path real)) (extra-blocked? real)))))
 
 ;;; read_file
 

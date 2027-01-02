@@ -1,6 +1,7 @@
 check:
 	guile --no-auto-compile -L . tests/chatgpt.scm
 	guile --no-auto-compile -L . tests/reads.scm
+	guile --no-auto-compile -L . tests/bounds.scm
 	guile --no-auto-compile -L . tests/engine.scm
 	guile --no-auto-compile -L . tests/session.scm
 	guile --no-auto-compile -L . tests/reliability.scm

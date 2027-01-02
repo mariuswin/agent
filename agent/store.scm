@@ -14,7 +14,7 @@
   #:use-module (ice-9 rdelim)
   #:use-module (srfi srfi-1)
   #:export (make-message message-role message-ref
-            home-folder chats-folder expand-home under?
+            home-folder chats-folder expand-home under? resolve-path
             private-folders private-folder?
             project-kind project-folder notebook-folder notebook-project mirror
             load-messages append-message!
@@ -48,6 +48,22 @@
 (define (under? path dir)
   (or (string=? path dir)
       (string-prefix? (if (string-suffix? "/" dir) dir (string-append dir "/")) path)))
+
+(define (resolve-path path)
+  "The absolute PATH with its links followed, also when its last parts do
+not exist yet; #f when they cannot be made safely: one is .. (which would
+climb out of a folder that is not there), or a link that leads nowhere."
+  (let loop ((there path) (new '()))
+    (let ((real (false-if-exception (canonicalize-path there))))
+      (cond ((and real (null? new)) real)
+            (real
+             (and (not (member ".." new))
+                  (string-join (cons (if (string=? real "/") "" real)
+                                     (remove (lambda (n) (member n '("." ""))) new))
+                               "/")))
+            ((false-if-exception (readlink there)) #f)
+            ((member (dirname there) (list there ".")) #f)
+            (else (loop (dirname there) (cons (basename there) new)))))))
 
 (define (private-folder? folder)
   "Whether FOLDER is in a private folder."

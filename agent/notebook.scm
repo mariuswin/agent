@@ -53,11 +53,26 @@
       ""))
 
 (define (write-text! file text)
-  "Write TEXT to FILE through a temporary file, so it is never half written."
+  "Write TEXT to FILE through a temporary file, so it is never half written.
+FILE keeps its permissions (a script a job edits still runs)."
   (mkdir-p (dirname file))
-  (let ((tmp (string-append file ".tmp")))
-    (call-with-output-file tmp (lambda (p) (display text p)) #:encoding "UTF-8")
-    (rename-file tmp file)))
+  ;; A job can already have a file or link called FILE.tmp. Create our
+  ;; own file beside the destination, private until the write succeeds.
+  (let* ((old (false-if-exception (stat file)))
+         (tmp (string-append (dirname file) "/.schemer-XXXXXX"))
+         (port (mkstemp! tmp "we")))
+    (dynamic-wind
+      (const #t)
+      (lambda ()
+        (set-port-encoding! port "UTF-8")
+        (display text port)
+        (force-output port)
+        (when old (chmod port (logand #o777 (stat:perms old))))
+        (close-port port)
+        (rename-file tmp file))
+      (lambda ()
+        (unless (port-closed? port) (close-port port))
+        (false-if-exception (delete-file tmp))))))
 
 (define (lines text) (string-split text #\newline))
 
@@ -265,9 +280,18 @@ else the one on the brief's #+MODEL: line, else the default."
           (default-model-name))))
 
 ;; A chat that is not private does not see private folders, nor their
-;; notebooks, in the harness's own tools (read_file).
+;; notebooks, in the harness's own tools (read_file). A brief that says
+;; #+PRIVATE: t makes its project's folder private too, with all in it.
+(define (private-by-brief? path)
+  (let ((home (home-folder)))
+    (let loop ((dir path))
+      (cond ((or (string=? dir home) (string=? dir "/") (string=? dir ".")) #f)
+            ((brief-says-private? (brief-text (mirror dir))) #t)
+            (else (loop (dirname dir)))))))
+
 (define (private-path? path)
   (or (private-folder? path)
+      (and (not (under? path (chats-folder))) (private-by-brief? path))
       (and (under? path (chats-folder))
            (let ((nb (notebook-folder (if (false-if-exception (file-is-directory? path))
                                           path (dirname path)))))

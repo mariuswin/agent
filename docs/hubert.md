@@ -15,11 +15,12 @@ On [Schemium](https://github.com/mariuswin/schemium) the harness is the
 package `schemer` and its config loads `agent.scm` already; Hubert starts
 `schemer --serve main` from your `PATH`.
 
-The chat is the page `*agent*`. Write after the last `>` and send with
-Ctrl+Enter; the answer streams in below. Earlier questions and answers
+The chat is the page `*agent*`, in a tab of its own. Alt+A from any other tab
+turns to it, and Ctrl+W there closes it and ends the harness. Write after the
+last `>` and send with Ctrl+Enter; the answer streams in below. Earlier questions and answers
 are protected, and what you write while it answers stays under the
-answer. Alt+A from your code turns to the page and notes your selection,
-which goes with the next question. The page is Markdown, rendered as your
+answer. Alt+A from your code notes your selection, which goes with the next
+question (not while an answer is still coming). The page is Markdown, rendered as your
 `.md` files are (Hubert's `render-markup`, on in the paper flavour):
 tables, formulas, code and headings. Each tool call occupies one line.
 File reads show the requested offset and limit when supplied. The chat
@@ -40,8 +41,10 @@ the old text struck through below it. Ctrl+Enter in one accepts it,
 next. You may change a proposal before you accept it. After accepting,
 one undo takes the whole change back. A change that would give the agent more to do
 (an `#:ai` in your configuration) is asked for in a dialog of its own first,
-also when it comes from a job. The agent hears your answers, and
-what you changed, with your next message.
+also when it comes from a job. The chat that proposed an edit hears your
+answer and what you changed with your next message in that chat. When two
+chats have pending edits in the same file, Hubert identifies only the file,
+so Schemer withholds those answers from both chats.
 
 ## Session Auto
 

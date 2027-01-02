@@ -9,7 +9,7 @@
 ;;; proposed edit it accepts it, elsewhere it still opens a line below.
 ;;; Escape on the page stops a running turn (agent-stop does it anywhere).
 ;;; reject-proposal and next-proposal answer and find the agent's edits;
-;;; the agent hears your answers with your next message.
+;;; the agent hears your answers with your next message in that chat.
 ;;;
 ;;; Hubert starts the harness (bin/agent --serve) as its own process the
 ;;; first time you ask, and talks to it in Scheme data, one datum per line
@@ -93,11 +93,14 @@ the protocol of agent/serve.scm on stdin and stdout.")
 (define agent-process 4711)             ; the process id for Hubert
 (define agent-buffer "*agent*")
 (define agent-running? #f)
+(define agent-window #f)                ; the tab that started the harness, which ends with it
+(define (agent-this-window) (and (defined? 'window-id) (window-id))) ; #f in an older Hubert
 (define agent-busy? #f)
 
 (define (agent-start!)
   (unless agent-running?
     (set! agent-running? #t)
+    (set! agent-window (agent-this-window))
     (apply process-start agent-process (or (option 'agent-command) (agent-default-command)))))
 
 (define (agent-send datum)
@@ -105,7 +108,8 @@ the protocol of agent/serve.scm on stdin and stdout.")
   (process-send agent-process (string-append (format "~s" datum) "\n")))
 
 (define agent-pending-editor '())       ; what Alt+A saw, sent with the next message
-(define agent-notes '())                ; for the agent with the next message, newest first
+(define agent-notes '())                ; ((chat . note) ...): for that chat's next message, newest first
+(define agent-proposed '())             ; ((file count chat) ...), #f for mixed ownership
 
 (use-modules (ice-9 regex))
 
@@ -249,8 +253,13 @@ the protocol of agent/serve.scm on stdin and stdout.")
              (ai-call name args))))))))
 
 (define* (agent-call id name args #:optional page-offset)
-  (let ((process agent-process))
+  (let ((process agent-process) (chat agent-view-key)
+        (proposed (let ((path (and (equal? name "propose-edit") (not (agent-live?)) (assoc-ref args "path"))))
+                    (and (string? path)
+                         (let ((path (expand-home path)))
+                           (if (string-prefix? "/" path) path (string-append (current-directory*) "/" path)))))))
     (define (finish r)
+      (when (and proposed (pair? r) (eq? (car r) 'ok)) (agent-note-proposal! proposed chat))
       (when (= process agent-process)
         (agent-send (list 'result id (car r) (cdr r)))))
     (catch #t
@@ -271,8 +280,64 @@ the protocol of agent/serve.scm on stdin and stdout.")
          (else (finish (ai-call name args)))))
       (lambda (key . data) (finish (cons 'error (format "~a ~s" key data)))))))
 
+;;; What you answered goes to the chat that proposed it, with its next
+;;; message: a note quotes the file, which may be private or belong to a
+;;; project on another model. You may answer while another chat is shown.
+(define (agent-real-path path) (or (false-if-exception (canonicalize-path path)) path))
+
+(define (agent-note-proposal! path chat)
+  ;; The answer hook identifies the file. When two chats have pending
+  ;; edits in it we cannot infer which one should receive a quotation.
+  (let* ((path (agent-real-path path)) (entry (assoc path agent-proposed)))
+    (if entry
+        (set-cdr! entry (list (+ 1 (cadr entry)) (and (equal? chat (caddr entry)) chat)))
+        (set! agent-proposed (cons (list path 1 chat) agent-proposed)))))
+
+(define (agent-note-answer! note path)
+  (let* ((real (and path (agent-real-path path)))
+         (entry (and real (assoc real agent-proposed)))
+         (chat (if entry (caddr entry) agent-view-key)))
+    (when entry
+      (if (= (cadr entry) 1)
+          (set! agent-proposed (delq entry agent-proposed))
+          (set-car! (cdr entry) (- (cadr entry) 1))))
+    (when (and chat
+               (not (and path (defined? 'secret-path?) (secret-path? path)))
+               (or (not path) (agent-private-chat? chat)
+                   (not (or (agent-private-path? path) (agent-private-path? real)))))
+      (set! agent-notes (cons (cons chat note) agent-notes)))))
+
+(define (agent-private-chat? chat)
+  (and (pair? chat)
+       (or (agent-private-path? (car chat))
+           (and agent-chat-private? (equal? chat agent-view-key)))))
+
+(define (agent-take-notes!)
+  "The notes for the chat shown, oldest first; they are then told."
+  (let ((mine? (lambda (e) (equal? (car e) agent-view-key))))
+    (let ((notes (reverse (map cdr (filter mine? agent-notes)))))
+      (set! agent-notes (filter (lambda (e) (not (mine? e))) agent-notes))
+      notes)))
+
 (add-hook! 'proposal-answered
-  (lambda (note) (set! agent-notes (cons note agent-notes))))
+  (lambda (note)
+    ;; An older Hubert does not say which file.
+    (agent-note-answer! note (and (defined? 'answered-path) (answered-path)))))
+
+(define (agent-visible-editor editor)
+  "EDITOR as a chat may see it: of the other open buffers, a private one is
+not named unless you look at a private file."
+  (let* ((path (lambda (key) (let ((e (assq key editor))) (and e (pair? (cdr e)) (string? (cadr e)) (cadr e)))))
+         (here (or (path 'file) (path 'folder)))
+         (private? (and here (agent-private-path? here))))
+    (define (visible? b)
+      (or (not (string? b)) (not (string-prefix? "/" b))
+          (and (not (and (defined? 'secret-path?) (secret-path? b)))
+               (or private? (not (or (agent-private-path? b)
+                                     (agent-private-path? (agent-real-path b))))))))
+    (map (lambda (e)
+           (if (eq? (car e) 'buffers) (cons 'buffers (filter visible? (cdr e))) e))
+         editor)))
 
 (define (agent-page!)
   ;; The chat page: earlier questions and answers are protected, you type
@@ -280,6 +345,10 @@ the protocol of agent/serve.scm on stdin and stdout.")
   ;; Each window owns its buffers. Closing the page also drops its input.
   (unless (output-typed agent-buffer)
     (agent-manual! "chat reopened")
+    ;; Started from another tab (agent-notebook there), it would end with
+    ;; that one, and its answers would not count as this chat's for Auto.
+    (when (and agent-running? (not agent-busy?) (not (equal? agent-window (agent-this-window))))
+      (agent-end-harness!))
     (set! agent-view-key #f)
     (set! agent-view-stale? #t)
     (output-buffer agent-buffer)
@@ -369,6 +438,12 @@ line) then end the page."
 
 (define agent-tool-last? #f)            ; is a tool's line the page's last?
 
+(define (agent-in-tab thunk)
+  "Run THUNK in the tab that has the page, or in a new one."
+  (if (defined? 'turn-to-page)
+      (turn-to-page agent-buffer thunk #f)
+      (thunk)))                         ; an older Hubert: in this window
+
 (define (agent-turn-to-page)
   (agent-page!)
   (output-buffer agent-buffer #t)
@@ -443,8 +518,7 @@ line) then end the page."
                         agent-drafts))
               (unless (string-null? (car draft))
                 (set! agent-drafts (cons (cons agent-view-key draft) agent-drafts)))
-              (set! draft next))
-            (set! agent-notes '()))
+              (set! draft next)))
           (set! agent-view-key key)
           (set! agent-view-stale? #f)
           (set! agent-open #f)
@@ -489,16 +563,18 @@ line) then end the page."
   "Ask the assistant about what you are looking at: turns to the *agent*
 page with your cursor and selection noted; write the question and send it
 with Ctrl+Enter."
-  (let ((editor (editor-context)))
-    (when (and agent-busy? (not (agent-page? editor)))
-      (error 'agent-ask "Wait for the running turn or stop it before switching projects"))
-    (agent-page!)
-    (unless (agent-page? editor)
-      (set! agent-pending-editor editor)
-      (agent-history! editor)
-      (when (and (defined? 'output-folder) (pair? (agent-view-context)))
-        (output-folder agent-buffer (cadar (agent-view-context)))))
-    (agent-turn-to-page)))
+  (let* ((editor (editor-context)) (here? (agent-page? editor)))
+    (agent-in-tab
+     (lambda ()
+       (cond (here? (agent-page!))
+             (agent-busy? (message "Agent: a turn is running; what you were looking at is not taken along"))
+             (else
+              (agent-page!)
+              (set! agent-pending-editor editor)
+              (agent-history! editor)
+              (when (and (defined? 'output-folder) (pair? (agent-view-context)))
+                (output-folder agent-buffer (cadar (agent-view-context))))))
+       (agent-turn-to-page)))))
 
 (define-command (agent-send-input)
   "Send what you wrote on the *agent* page."
@@ -510,13 +586,11 @@ with Ctrl+Enter."
          (text (string-trim-both typed)))
     (if (string=? text "")
         (message "Agent: write a question after the >")
-        (let ((editor (if (null? agent-notes)
-                          agent-pending-editor
-                          (append agent-pending-editor
-                                  (list (cons 'notes (reverse agent-notes)))))))
+        (let* ((seen (agent-visible-editor agent-pending-editor))
+               (notes (agent-take-notes!))
+               (editor (if (null? notes) seen (append seen (list (cons 'notes notes))))))
           (agent-begin-turn! session)
           (set! agent-pending-editor (agent-view-context))
-          (set! agent-notes '())
           (agent-track! typed)
           (agent-break! 2)
           (set! agent-busy? #t)
@@ -548,11 +622,13 @@ selection."
 (define-command (agent-show)
   "Turn to the *agent* page."
   (let ((editor (editor-context)))
-    (agent-turn-to-page)
-    (when (and agent-view-stale? (not agent-view-loading?))
-      (set! agent-pending-editor
-        (if (and (agent-page? editor) (pair? agent-view-editor)) agent-view-editor editor))
-      (agent-history! agent-pending-editor))))
+    (agent-in-tab
+     (lambda ()
+       (agent-turn-to-page)
+       (when (and agent-view-stale? (not agent-view-loading?))
+         (set! agent-pending-editor
+           (if (and (agent-page? editor) (pair? agent-view-editor)) agent-view-editor editor))
+         (agent-history! agent-pending-editor))))))
 
 (define (agent-target)
   (let ((editor (editor-context)))
@@ -623,12 +699,15 @@ you are in, else this folder's newest. Edit its diff.patch first to take less."
   "End the harness; it starts again with the next question. A turn that
 was running continues from its saved chat when you ask again."
   (agent-manual! "restart")
-  (process-stop agent-process)
-  (set! agent-process (+ agent-process 1))
-  (set! agent-running? #f)
+  (agent-end-harness!)
   (set! agent-busy? #f)
   (agent-detach-view!)
   (message "Agent stopped"))
+
+(define (agent-end-harness!)
+  (process-stop agent-process)
+  (set! agent-process (+ agent-process 1))
+  (set! agent-running? #f))
 
 (define (agent-end-turn! note)
   ;; NOTE (or #f) on a line of its own, then room for the next question.
@@ -643,7 +722,10 @@ was running continues from its saved chat when you ask again."
 (define (agent-propose path old new)
   ;; Hubert asks first when the change gives the agent more to do (#:ai);
   ;; an older one only proposes.
-  ((if (defined? 'propose-for-agent) propose-for-agent propose) path old new))
+  (let ((chat agent-view-key)
+        (r ((if (defined? 'propose-for-agent) propose-for-agent propose) path old new)))
+    (when (integer? r) (agent-note-proposal! path chat))
+    r))
 
 (define (agent-event datum)
   (define revoked? (and agent-auto (memq (car datum) '(new-chat stopped error))))
@@ -815,12 +897,17 @@ was running continues from its saved chat when you ask again."
 (define (agent-chats-folder)
   (or (getenv "AGENT_CHATS") (string-append (home-directory) "/chats")))
 
+(define (agent-private-header? path)
+  ;; Same spellings and first 31 lines as (agent notebook) org-keyword.
+  (exists (lambda (line)
+            (and (string-match "^(#\\+)?private:[ \t]*(t|yes|true)[ \t]*$" (string-downcase line)) #t))
+          (read-lines path 31)))
+
 (define (agent-private-brief? path)
   ;; A brief in the notebook of a private folder, or one that says so.
   (let ((home (home-directory)))
     (or
-     (exists (lambda (l) (string-match "^#\\+private:[ \t]*(t|yes|true)[ \t]*$" (string-downcase l)))
-             (read-lines path 30))
+     (agent-private-header? path)
      (exists (lambda (f)
               (let* ((f (expand-home f))
                      (mirror (if (under? f home)
@@ -835,28 +922,27 @@ was running continues from its saved chat when you ask again."
 
 (define agent-chat-private? #f)
 
-(define agent-private-cache (make-hash-table)) ; notebook folder -> (mtime . private?)
+(define agent-private-cache (make-hash-table))
 
 (define (agent-brief-private? dir)
-  ;; Whether DIR/brief.org says #+PRIVATE: t (read again when it changed).
+  ;; A brief can be replaced or marked private within the same second.
   (let* ((brief (string-append dir "/brief.org"))
-         (m (mtime brief)))
-    (and (> m 0)
-         (let ((c (hash-ref agent-private-cache dir)))
-           (if (and c (= (car c) m))
-               (cdr c)
-               (let ((v (and (exists (lambda (l) (string-match "^#\\+private:[ \t]*(t|yes|true)[ \t]*$"
-                                                               (string-downcase l)))
-                                     (read-lines brief 30))
-                             #t)))
-                 (hash-set! agent-private-cache dir (cons m v))
-                 v))))))
+         (st (false-if-exception (stat brief))))
+    (and st
+         (let ((stamp (list (stat:ino st) (stat:mtime st) (stat:mtimensec st) (stat:size st)))
+               (cached (hash-ref agent-private-cache dir)))
+           (if (and cached (equal? (car cached) stamp))
+               (cdr cached)
+               (let ((private? (agent-private-header? brief)))
+                 (hash-set! agent-private-cache dir (cons stamp private?))
+                 private?))))))
 
 (define (agent-private-path? path)
   ;; In a private folder, in its notebook, or in a notebook whose brief
   ;; says it is private.
   (let ((chats (agent-chats-folder)))
     (or (exists (lambda (f) (under? path (expand-home f))) agent-private-folders)
+        (and (not (under? path chats)) (agent-private-by-brief? path))
         (and (under? path chats)
              (or (agent-private-brief-path? path)
                  (let loop ((dir (if (file-is-directory?* path) path (path-parent path))))
@@ -865,6 +951,17 @@ was running continues from its saved chat when you ask again."
                             (and (not (string=? dir chats)) (loop (path-parent dir)))))))))))
 
 (define (file-is-directory?* p) (false-if-exception (file-is-directory? p)))
+
+(define (agent-private-by-brief? path)
+  ;; In a project whose brief, in its notebook, says it is private.
+  (let ((home (home-directory)) (chats (agent-chats-folder)))
+    (let loop ((dir path))
+      (cond ((member dir (list home "/" "")) #f)
+            ((agent-brief-private? (if (under? dir home)
+                                       (string-append chats (substring dir (string-length home) (string-length dir)))
+                                       (string-append chats "/root" dir)))
+             #t)
+            (else (loop (path-parent dir)))))))
 
 (define (agent-private-brief-path? path)
   ;; Under the notebook (mirror) of a private folder.

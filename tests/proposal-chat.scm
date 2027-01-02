@@ -37,6 +37,7 @@
 (define (process-send id line) (set! sent (call-with-input-string line read)))
 
 (load "../hubert/agent.scm")
+(set! agent-private-path? (const #f))    ; needs Hubert's kinds.scm; tests/hubert.scm has it
 (set! agent-running? #t)
 (test-begin "proposal-chat")
 (define runner (test-runner-current))

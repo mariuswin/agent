@@ -25,6 +25,7 @@
 (define (%query q)
   (case (car q)
     ((window-id) window) ((home) home) ((current-directory) folder)
+    ((windows) `(((id ,window) (title "") (folder ,folder) (active 0) (items ("*agent*" #f #f)))))
     ((editor-context) (if on-page? '((name "*agent*") (file #f)) `((file ,path) (name "sample.scm"))))
     ((project-root) (cadr q)) ((buffer-text) buffer) (else #f)))
 (define (%request d)

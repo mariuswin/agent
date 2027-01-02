@@ -1,5 +1,10 @@
 # Development
 
+Read the [design decisions](decisions.md) alongside the original spec.
+Record later decisions there and keep the original spec and illustration
+together. Schemer owns execution and session policy. Hubert provides the
+editor operations, proposal UI and consent checks.
+
 ## Layout
 
 | File | Job |
@@ -30,5 +35,6 @@ dev python3 tests/serve-smoke.py
 
 They run the loop against a small mock server, dropped and stalled
 connections included, with stand-ins for passage and KeePassXC.
+Keep real provider credentials out of tests and logs.
 `tests/hubert.scm` loads `hubert/agent.scm` into Hubert's own Scheme
 (from `~/Sync/Code/hubert`, or `HUBERT`) with the editor played by stubs.
