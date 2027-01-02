@@ -11,7 +11,7 @@ editor, on your buffers, with your commands:
   is a text buffer like any other, so there is no panel to squeeze in
   beside your work.
 - **Review or Auto.** By default, edits appear as proposals. Enable
-  [Auto](docs/hubert.md#session-auto) in the current chat to let Schemer
+  [Auto](docs/hubert.md#session-auto) for a chat or as your default to let Schemer
   save files, run builds and version control, and evaluate live Scheme
   without further prompts. This gives the model your account's access.
 - **A notebook per folder:** What matters now, open tasks and notes from

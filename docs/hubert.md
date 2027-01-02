@@ -48,9 +48,9 @@ so Schemer withholds those answers from both chats.
 
 ## Session Auto
 
-Press Alt+A and wait for the session heading. While idle on the chat
-page, run `agent-toggle-edit-mode` from the command palette. **AUTO**
-appears in the status line. The same command turns it off.
+Press Alt+A and wait for the session heading. The status line shows
+**MANUAL** or **AUTO**. Run `agent-toggle-edit-mode` from the command
+palette to change the current chat's mode. Turn Auto on while idle.
 
 Auto authorizes the model to act as you for the current chat. It can
 create, edit and save files, run shell commands, build, use Git or jj,
@@ -60,11 +60,23 @@ network services available to your account. Only use Auto with a trusted
 model and trusted inputs. The chat determines which requests have
 permission. It does not confine commands to a directory.
 
-The grant survives follow-up messages and tool budget notices, including
-in the home notebook. Changing chats, stopping the turn, a service error,
-restarting Schemer or closing the chat clears it. Look for **MANUAL** in
-the status line when the loaded chat requires approval. Background workers
-still run in their isolated copies.
+Chats start in Manual unless you set a different default in Hubert's
+configuration after loading Schemer. On Schemium this goes in
+`private/config/hubert/private.scm`.
+
+```scheme
+(set-option! 'agent-default-edit-mode 'auto)
+```
+
+This applies to every model and notebook, including home. Opening a chat,
+switching notebooks or restarting Schemer applies the default after the
+chat loads. An explicit switch to Manual lasts for that open chat.
+
+Follow-ups and tool budget notices preserve the selected mode. Stop and
+service errors cancel the current turn. With the default set to Auto,
+the next message keeps the selected mode. With the default set to Manual,
+Stop and errors also turn Auto off. Each turn still waits for the server
+to confirm the notebook. Background workers run in their isolated copies.
 Turning Auto off cancels its active shell or file worker. It cannot
 undo completed actions or code already evaluated in the REPL.
 

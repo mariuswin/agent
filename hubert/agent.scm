@@ -67,6 +67,12 @@ what is in them stays out of other chats. Takes effect at agent-restart."
 (define-option agent-session (or (getenv "SCHEMER_SESSION") "main")
   "Named chat in each notebook. Use agent-restart after changing the name.")
 
+(define-option agent-default-edit-mode 'manual
+  "Mode when a chat opens. Auto can save files and run shell commands
+and live Scheme as you without confirmation, with any model in use.
+Stop cancels the turn. Use agent-toggle-edit-mode to change this chat."
+  '(manual auto))
+
 (define (agent-default-command)
   ;; The harness reads the providers' keys from passage or KeePassXC itself.
   (append
@@ -129,16 +135,32 @@ the protocol of agent/serve.scm on stdin and stdout.")
 (define (agent-live?)
   (and agent-busy? (eq? agent-auto-turn agent-auto) (agent-same-chat?)))
 
-(define* (agent-manual! #:optional reason)
-  (when (and agent-auto reason) (message "Schemer: Auto off (~a)" reason))
+(define (agent-default-auto?)
+  (eq? 'auto (option 'agent-default-edit-mode)))
+
+(define (agent-select-auto!)
+  (set! agent-auto (list (window-id) agent-process agent-view-key)))
+
+;; The selected mode can survive a stopped turn. Permission to act
+;; always ends here, until a fresh send and matching notebook reply.
+(define (agent-cancel-turn!)
   (when (and agent-auto-turn (defined? 'cancel-run-scheme)
              (defined? 'run-scheme-waits) (assv-ref run-scheme-waits (window-id)))
     (cancel-run-scheme))
-  (set! agent-auto #f)
   (set! agent-auto-turn #f)
   (set! agent-auto-awaiting #f)
   (when agent-child
     (agent-child 'exit #f)))
+
+(define* (agent-manual! #:optional reason)
+  (when (and agent-auto reason) (message "Schemer: Auto off (~a)" reason))
+  (agent-cancel-turn!)
+  (set! agent-auto #f))
+
+(define (agent-interrupt!)
+  (if (and (agent-default-auto?) (not agent-view-loading?))
+      (agent-cancel-turn!)
+      (agent-manual!)))
 
 (define-command (agent-toggle-edit-mode)
   "Toggle full Auto for this chat. Auto can save files, run commands, use Git and jj, and evaluate live Scheme as you without further prompts."
@@ -148,7 +170,7 @@ the protocol of agent/serve.scm on stdin and stdout.")
              (not (agent-page? (editor-context))))
          (message "Open the chat and wait for its history before enabling Auto"))
         (else
-         (set! agent-auto (list (window-id) agent-process agent-view-key))
+         (agent-select-auto!)
          (message "AUTO: file writes, shell and live Scheme enabled for this chat"))))
 
 (define (agent-begin-turn! session)
@@ -158,7 +180,9 @@ the protocol of agent/serve.scm on stdin and stdout.")
 
 (define (agent-check-chat! notebook)
   ;; Only the server knows the actual notebook after resolving the project.
-  (when agent-auto
+  ;; Stop can arrive before this reply. Ignore the cancelled handshake
+  ;; while keeping the selected mode for the next send.
+  (when (and agent-auto (or agent-auto-awaiting agent-auto-turn))
     (if (and (agent-same-chat?) (eq? agent-auto-awaiting agent-auto)
              (equal? notebook (car agent-view-key)))
         (set! agent-auto-turn agent-auto)
@@ -521,6 +545,7 @@ line) then end the page."
               (set! draft next)))
           (set! agent-view-key key)
           (set! agent-view-stale? #f)
+          (when (agent-default-auto?) (agent-select-auto!))
           (set! agent-open #f)
           (set! agent-line "")
           (set! agent-blank 2)
@@ -607,7 +632,7 @@ is in, a new line below elsewhere."
 
 (define-command (agent-stop)
   "Stop the agent's turn at once."
-  (agent-manual! "stopped")
+  (agent-interrupt!)
   (if agent-busy?
       (agent-send '(stop))
       (message "Agent: nothing to stop")))
@@ -728,8 +753,10 @@ was running continues from its saved chat when you ask again."
     r))
 
 (define (agent-event datum)
-  (define revoked? (and agent-auto (memq (car datum) '(new-chat stopped error))))
-  (cond ((memq (car datum) '(new-chat stopped error)) (agent-manual!))
+  (define was-auto? agent-auto)
+  (define (revoked?) (and was-auto? (not agent-auto)))
+  (cond ((eq? (car datum) 'new-chat) (agent-manual!))
+        ((memq (car datum) '(stopped error)) (agent-interrupt!))
         ((eq? (car datum) 'done)
          (set! agent-auto-turn #f) (set! agent-auto-awaiting #f)))
   (case (car datum)
@@ -756,13 +783,13 @@ was running continues from its saved chat when you ask again."
     ((stopped)
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (agent-end-turn! (if revoked? "[stopped, Auto off]" "[stopped]"))
+     (agent-end-turn! (if (revoked?) "[stopped, Auto off]" "[stopped]"))
      (message "Agent: stopped"))
     ((error)
      (when agent-view-loading? (agent-detach-view!))
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
-     (agent-end-turn! (format "[stopped~a: ~a]" (if revoked? ", Auto off" "") (cadr datum)))
+     (agent-end-turn! (format "[stopped~a: ~a]" (if (revoked?) ", Auto off" "") (cadr datum)))
      (message "Agent: ~a" (cadr datum)))
     ((status) (set! agent-status (cdr datum)))
     ((chat) (set! agent-chat-private? (and (caddr datum) #t))
