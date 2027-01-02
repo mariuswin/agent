@@ -16,7 +16,7 @@
 (define (add-hook! name f) (hashq-set! hooks name (cons f (hashq-ref hooks name '()))))
 (define (run-hook name . args) (for-each (lambda (f) (apply f args)) (hashq-ref hooks name '())))
 (define-syntax-rule (define-option name default doc rest ...) (define name default))
-(define option (const #f)) ; no opt-in Pi session in this fixture
+(define option (const #f))
 (define-syntax-rule (define-command (name params ...) doc body ...)
   (define (name params ...) body ...))
 (define *status-segments* #f)
@@ -38,3 +38,6 @@
         (let ((id (propose-for-agent (assoc-ref args "path") (assoc-ref args "old") (assoc-ref args "new"))))
           (if (string? id) (cons 'error id) (cons 'ok (format "Proposed (number ~a)" id)))))
       '(error . "unknown tool")))
+
+(define expand-home identity)
+(define find-command (const #f))

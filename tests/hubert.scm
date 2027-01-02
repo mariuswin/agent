@@ -60,12 +60,14 @@
 (setenv "AGENT_CHATS" (string-append tmp "/separate"))
 (test-equal "isolated notebook" (string-append tmp "/separate") (agent-chats-folder))
 (unsetenv "AGENT_CHATS")
-(set-option! 'agent-pi-session "work")
+(set-option! 'agent-session "work")
 (test-assert "named session preserves provider settings"
   (let ((cmd (agent-default-command)))
     (and (member "AGENT_TRUSTED_MODEL=redpill" cmd)
-         (equal? (member "schemer" cmd) '("schemer" "--serve-pi" "work")))))
-(set-option! 'agent-pi-session #f)
+         (equal? (member "schemer" cmd) '("schemer" "--serve" "work")))))
+(set-option! 'agent-session "main")
+(test-equal "the installed command always uses the session engine"
+  '("schemer" "--serve" "main") (member "schemer" (agent-default-command)))
 
 (test-group "the command that starts the harness"
   (set-option! 'agent-model "zai/glm-5.1")
@@ -126,6 +128,7 @@
     (test-assert "enable input on a reopened page" (member (quote (output-input "*agent*")) requests))
     (test-equal "prompt in another window" "> " page)
     (set! output-typed original))
+  (set! agent-view-stale? #f)
   (agent-send-input)
   (test-equal "a blank line after the question" "> a question\n\n" page)
   (test-equal "tool calls are lines of code, set off by blank lines"
@@ -255,10 +258,10 @@
     (test-equal "draft takes priority" '(result 42 buffer (3 "draft")) (read-result "unsaved" 'disk-page 3))
     (test-equal "path guard still applies" 'error (caddr (read-result "~/pass/bank" 'disk-page 1)))))
 
-(test-group "Pi page"
+(test-group "Session page"
   (define page "")
   (set! output-append (lambda (_ text) (set! page (string-append page text))))
-  (set-option! 'agent-pi-session "work")
+  (set-option! 'agent-session "work")
   (set! output-typed (lambda (_) '("draft" 2)))
   (set! agent-busy? #f)
   (set! agent-view 7)

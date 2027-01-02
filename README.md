@@ -10,17 +10,16 @@ editor, on your buffers, with your commands:
 - **The chat is a page:** Write after the last `>` and press Ctrl+Enter. It
   is a text buffer like any other, so there is no panel to squeeze in
   beside your work.
-- **Edits are proposals:** A change appears in your file with the old text
-  struck through. Accept it, reject it, or fix it first. One undo takes it
-  back.
-- **Hubert has the last word:** The tools are Hubert's own commands, and
-  Hubert checks every call. Schemer can search your notes. It cannot find a
-  password.
+- **Review or Auto.** By default, edits appear as proposals. Enable
+  [Auto](docs/hubert.md#session-auto) in the current chat to let Schemer
+  save files, run builds and version control, and evaluate live Scheme
+  without further prompts. This gives the model your account's access.
 - **A notebook per folder:** What matters now, open tasks and notes from
   other projects are Org files in `~/chats`, kept in git. A new chat starts
   from them, and you can edit them too.
-- **Private folders:** Chats there use only the model you trust, and other
-  chats can't read what is in them.
+- **Private folders:** Chats there use only the model you trust, and the
+  file tools respect private folders. Auto shell and live Scheme have the
+  same access as your own processes.
 - **Background jobs:** A job works on a copy of your project, without
   network, and comes back as a diff you take change by change.
 - **Your choice of model:** OpenAI, OpenRouter, RedPill, Z.ai, or your own
@@ -48,15 +47,15 @@ With Hubert elsewhere, clone this repository and load it in
 (bind! global-map "Alt+KeyA" 'agent-ask)
 ```
 
-Hubert starts the rest by itself, with `nix run` if there is no `schemer` on
-your `PATH`. More options: [docs/hubert.md](docs/hubert.md).
+Make sure `schemer` is on your `PATH`. See [Hubert setup](docs/hubert.md)
+and [sessions and jobs](docs/sessions.md).
 
 You can also try it in a terminal, without Hubert. There it can only read
 files:
 
 ```sh
 export OPENAI_API_KEY=...
-nix run github:mariuswin/schemer -- "What does flake.nix set up?"
+dev guile --no-auto-compile -e main -s bin/agent "What does manifest.scm set up?"
 ```
 
 To use a ChatGPT subscription, see [Continue with ChatGPT](docs/terminal.md#continue-with-chatgpt).
@@ -76,9 +75,3 @@ Other models, and where the keys come from:
 | [The spec](<Agent spec one assistant, a brief per folder/Agent spec one assistant, a brief per folder.md>) | The original design |
 | [Development](docs/development.md) | Source files and tests |
 | [From pi-one](docs/pi-one.md) | Importing the notebooks of its predecessor |
-
-## Status
-
-The chat, notebooks, proposals, background jobs and private folders work.
-That is steps 1 to 5 and 7 of the spec's 8, and part of 8. A job's
-shell is made to work on Guix too, but is only tested on NixOS so far.

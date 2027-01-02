@@ -1,9 +1,9 @@
 ;;; Run with guile --no-auto-compile -L . tests/proposal-chat.scm
 ;;; No Hubert checkout or harness. Each window owns its output and input.
-(use-modules (srfi srfi-64) (ice-9 regex))
+(use-modules (srfi srfi-1) (srfi srfi-64) (ice-9 regex))
 (define-syntax-rule (define-command signature body ...) (define signature body ...))
 (define-syntax-rule (define-option args ...) #f)
-(define option (const #f)) ; no opt-in Pi session in this fixture
+(define option (const #f))
 (define-syntax-rule (define-status-segment args ...) #f)
 (define (format template . args) (apply simple-format #f template args))
 (define path-parent dirname)
@@ -21,6 +21,8 @@
 (define (page) (hash-ref pages window))
 (define (output-buffer name . show)
   (unless (pair? show) (hash-set! pages window (vector name "" #f))))
+(define (output-clear name) (vector-set! (page) 1 ""))
+(define (output-set-input name text cursor) (vector-set! (page) 2 text))
 (define (output-input name) (vector-set! (page) 2 ""))
 (define (output-append name text)
   (vector-set! (page) 1 (string-append (vector-ref (page) 1) text)))
@@ -59,6 +61,7 @@
 (vector-set! (page) 2 "other")
 (set! window 'a)
 (agent-show)
+(agent-event (list 'history agent-view "/alpha" "main" '() '()))
 (agent-send-input)
 (test-equal "sent first draft" "question" (assq-ref (cdr sent) 'text))
 (test-equal "ask uses the originating folder" '("/alpha")

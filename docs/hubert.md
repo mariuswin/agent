@@ -13,7 +13,7 @@ In `~/.config/hubert/init.scm`:
 
 On [Schemium](https://github.com/mariuswin/schemium) the harness is the
 package `schemer` and its config loads `agent.scm` already; Hubert starts
-`schemer --serve` when it is on `PATH`, else `nix run` on this repository.
+`schemer --serve main` from your `PATH`.
 
 The chat is the page `*agent*`. Write after the last `>` and send with
 Ctrl+Enter; the answer streams in below. Earlier questions and answers
@@ -33,7 +33,7 @@ shows the folder's notebook in the file browser, `agent-start-job` and
 searches the briefs of all folders. Escape on the page (or `agent-stop` anywhere) stops
 a running turn.
 
-The agent's edits arrive as proposals in the buffer: the new text marked,
+By default, the agent's edits arrive as proposals in the buffer: the new text marked,
 the old text struck through below it. Ctrl+Enter in one accepts it,
 `reject-proposal` puts the old text back, `next-proposal` finds the
 next. You may change a proposal before you accept it. After accepting,
@@ -44,37 +44,31 @@ what you changed, with your next message.
 
 ## Session Auto
 
-By default every proposal waits for you. In a Git project you trust, run
-`agent-toggle-edit-mode` from the palette while idle. There is no new
-key. The `agent` status segment shows **AUTO**. Ask from a project file
-or folder with `agent-ask` for each turn. You can also toggle on the chat
-page after invoking `agent-ask`. The command is not an agent tool.
+Press Alt+A and wait for the session heading. While idle on the chat
+page, run `agent-toggle-edit-mode` from the command palette. **AUTO**
+appears in the status line. The same command turns it off.
 
-The window and project come from Hubert, not the tool arguments. The
-harness must confirm the matching non-private notebook for that turn.
-Switching projects or windows, sending without that origin, queueing a
-question, stopping, starting a new chat or restarting clears Auto. Run
-the toggle again to turn it off yourself. Nothing is persisted.
+Auto authorizes the model to act as you for the current chat. It can
+create, edit and save files, run shell commands, build, use Git or jj,
+evaluate live Scheme and change its own tools without individual
+approval prompts. Shell and live Scheme can access private data and
+network services available to your account. Only use Auto with a trusted
+model and trusted inputs. The chat determines which requests have
+permission. It does not confine commands to a directory.
 
-Only simple direct `propose-edit` replacements qualify: short single-line
-text in small tracked `.scm`, `.txt`, `.md` or `.org` files, one exact
-match, ordinary non-executable files without links, with buffer, disk,
-Git index and HEAD in agreement. Sensitive files, configuration, commands,
-permissions, jobs and uncertain cases stay on the normal review path.
-The Git check runs asynchronously with a timeout; it needs Guile, Git and
-GNU coreutils on PATH. Missing support means manual review.
+The grant survives follow-up messages, including in the home notebook.
+Changing chats, stopping the turn, restarting Schemer or closing the
+chat clears it. Background workers still run in their isolated copies.
+Turning Auto off cancels its active shell or file worker. It cannot
+undo completed actions or code already evaluated in the REPL.
 
-Hubert still checks the tool, paths and grants and makes one ordinary
-proposal. Auto only removes its marks via
-`(answer-proposal-by-id id #t expected-before)`, with the complete original
-text. Older Hubert without this operation stays manual. A stale proposal
-or a change while checking does not trigger a retry or a cursor action.
-An accepted edit is reported immediately, is **not saved**, and one undo
-still takes it back. Auto grants no tools and changes no consent dialogs.
+The edit tool checks for a unique match and refuses to replace an
+unsaved draft. Commands run in the chat's source folder with a 30-minute
+limit and return the exit status and the last 24,000 bytes. Use shell
+redirection for full logs. See [sessions](sessions.md) for storage.
 
-Offline tests: `guix shell guile git coreutils -- guile --no-auto-compile -s tests/hubert.scm`.
-Set `HUBERT` to a Hubert source checkout to include its real Scheme command
-registry and grant checks; otherwise the Auto tests can use editor stubs.
+Run `dev make check` from Schemer. Set `HUBERT` to an editor checkout to
+include the actual Scheme command registry in the integration tests.
 
 ## Reasoning effort
 

@@ -4,7 +4,10 @@
 
 | File | Job |
 | --- | --- |
-| `agent/loop.scm` | The loop, stopping and steering |
+| `agent/engine.scm` | One bounded tool loop, cancellation and steering |
+| `agent/loop.scm` | Chat records, archive and terminal or worker callbacks |
+| `agent/session.scm` | Transcript locking, recovery and checkpoints |
+| `agent/job-service.scm` | Persistent job delivery to the originating session |
 | `agent/model.scm` | One adapter per API, retries |
 | `agent/http.scm` | A streaming HTTPS POST read as server-sent events, with a watchdog |
 | `agent/context.scm` | What is sent, in a fixed order; large results saved as files |

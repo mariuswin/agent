@@ -26,19 +26,19 @@ a project gets a notebook of its own when you write its `brief.org`.
   the prompt cache keeps working.
 - **The agent updates the brief** with `edit-notebook` when a piece of
   work is finished, and on its own (a short turn with only that tool)
-  when you ask in another folder after it worked here, and before a chat
+  when you explicitly ask it to do so and before a chat
   is archived. Its edits must match the text as it is, so yours win; a
   brief over one page (60 lines) is refused.
-- **Chats stay small:** a chat over 60,000 tokens is archived to `old/`
-  and continued with the brief and up to four text excerpts. Each question
-  keeps at most one answer so progress updates cannot crowd it out. Each
-  excerpt is limited to 4,000 characters. After three days of inactivity
-  a fresh chat starts from the brief.
+- **Long chats.** Hubert restores recent messages and jobs. Schemer
+  checkpoints older context and retains the original transcript.
+  See [sessions](sessions.md). The terminal also archives old chats
+  when reopening a notebook after three days or over 60,000 tokens.
 - **Notes:** `leave-note` writes into another project's `inbox.org`. That
   chat reads new notes with its next message and marks them DONE. A
   private chat leaves no notes outside private folders.
 - **History:** `~/chats` is a git repository (made the first time),
-  committed after every turn and brief update. `results/` stays out.
+  committed locally after turns. A notebook can use a local fallback Git
+  identity. No remote is required. `results/` stays out.
 - **Costs:** each request is a line in `~/chats/costs/YYYY-MM.scm`, with
   its tokens and dollars. Local servers cost nothing and OpenRouter says
   what a request cost; other prices come from `agent-prices`, and a model

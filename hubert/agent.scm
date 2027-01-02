@@ -64,9 +64,8 @@ none. Takes effect at agent-restart.")
 what is in them stays out of other chats. Takes effect at agent-restart."
   (set! agent-private-folders (append agent-private-folders folders)))
 
-(define-option agent-pi-session (getenv "SCHEMER_PI_SESSION")
-  "Optional experimental session name. Applies at agent-restart with a
-Schemer checkout that supports --serve-pi. Leave unset for normal chats.")
+(define-option agent-session (or (getenv "SCHEMER_SESSION") "main")
+  "Named chat in each notebook. Use agent-restart after changing the name.")
 
 (define (agent-default-command)
   ;; The harness reads the providers' keys from passage or KeePassXC itself.
@@ -84,17 +83,11 @@ Schemer checkout that supports --serve-pi. Leave unset for normal chats.")
    (if (option 'agent-instructions)
        (list (string-append "AGENT_INSTRUCTIONS=" (expand-home (option 'agent-instructions))))
        '())
-   ;; An installed harness (Schemium's schemer package), else this
-   ;; repository through Nix.
-   (cond ((option 'agent-pi-session)
-          => (lambda (name) (list "schemer" "--serve-pi" name)))
-         ((search-path (parse-path (or (getenv "PATH") "")) "schemer")
-          (list "schemer" "--serve"))
-         (else (list "nix" "run" agent-root "--" "--serve")))))
+   (list "schemer" "--serve" (option 'agent-session))))
 
 (define-option agent-command #f
   "The harness to start, a program and its arguments, or #f for the
-default (schemer from PATH, else nix run on this repository). It must speak
+default (schemer from PATH). It must speak
 the protocol of agent/serve.scm on stdin and stdout.")
 
 (define agent-process 4711)             ; the process id for Hubert
@@ -116,273 +109,157 @@ the protocol of agent/serve.scm on stdin and stdout.")
 
 (use-modules (ice-9 regex))
 
-;;; Session Auto. Identity matters: turning off and back on while a
-;;; command is suspended must never revive the old permission.
-(define agent-auto #f)                  ; window, root, Git directory identity
-(define agent-origin #f)                ; captured with agent-pending-editor
+;;; A grant lives only in this Hubert process. Never restore it from a
+;;; transcript, model output, command line, or a job's environment.
+(define agent-auto #f)
 (define agent-auto-turn #f)
 (define agent-auto-awaiting #f)
+(define agent-child #f)
+(define agent-child-id 810000)
+(define agent-child-deadline 0)
+
+(define (agent-same-chat?)
+  (and agent-auto (not agent-view-stale?) (not agent-view-loading?)
+       (equal? agent-auto (list (window-id) agent-process agent-view-key))))
+
+(define (agent-live?)
+  (and agent-busy? (eq? agent-auto-turn agent-auto) (agent-same-chat?)))
 
 (define (agent-manual!)
+  (when (and agent-auto-turn (defined? 'cancel-run-scheme)
+             (defined? 'run-scheme-waits) (assv-ref run-scheme-waits (window-id)))
+    (cancel-run-scheme))
   (set! agent-auto #f)
-  (set! agent-origin #f)
   (set! agent-auto-turn #f)
-  (set! agent-auto-awaiting #f))
-
-(define (agent-scope dir)
-  (false-if-exception
-   (let* ((w (window-id)) (root (project-root dir))
-          (git (lstat (string-append root "/.git"))))
-     (and (exact-integer? w) (not (equal? root "/"))
-          (equal? dir (canonicalize-path dir))
-          (or (equal? root dir) (string-prefix? (string-append root "/") dir))
-          (eq? 'directory (stat:type git))
-          (not (agent-blocked-path? root)) (not (agent-private-path? root))
-          (not (under? root (agent-chats-folder)))
-          (not (string-match "/[.](ssh|gnupg|config|local|aws)(/|$)" root))
-          (list w root (stat:dev git) (stat:ino git))))))
-
-(define (agent-editor-scope editor)
-  (false-if-exception
-   (let* ((file (assq 'file editor)) (folder (assq 'folder editor))
-          (p (and file (cadr file))))
-     (cond ((and p (not folder) (equal? p (canonicalize-path p))
-                 (not (agent-blocked-path? p)))
-            (agent-scope (path-parent p)))
-           ((and folder (not p)) (agent-scope (cadr folder)))
-           (else #f)))))
-
-(define (agent-check-scope!)
-  (when (and agent-auto
-             (not (false-if-exception
-                   (and (equal? agent-auto (agent-scope (current-directory*)))
-                        (let ((editor (editor-context)))
-                          (or (agent-page? editor)
-                              (equal? agent-auto (agent-editor-scope editor))))))))
-    (agent-manual!))
-  agent-auto)
-
-;; Even if a second switch has overtaken the first, the first event
-;; still invalidates the session. Only the chat page inherits a scope.
-(add-hook! 'current-changed
-  (lambda (path)
-    (when (and (agent-check-scope!) (not (equal? path agent-buffer))
-               (not (false-if-exception
-                     (and (equal? path (canonicalize-path path))
-                          (equal? agent-auto
-                                  (agent-scope (if (file-is-directory? path) path (path-parent path))))))))
-      (agent-manual!))))
-(add-hook! 'tick agent-check-scope!)
+  (set! agent-auto-awaiting #f)
+  (when agent-child
+    (agent-child 'exit #f)))
 
 (define-command (agent-toggle-edit-mode)
-  "Toggle AUTO for direct edits from this project and window. Never saves."
-  (cond ((or (not (defined? 'agent-call?)) (agent-call?)) #f)
-        (agent-auto (agent-manual!) (message "Agent: manual edits"))
-        ((or agent-busy?
-             (not (defined? 'answer-proposal-by-id)) (not (procedure? answer-proposal-by-id))
-             (not (defined? 'propose-for-agent)) (not (procedure? propose-for-agent)))
-         (message "Agent: AUTO unavailable"))
+  "Toggle full Auto for this chat. Auto can save files, run commands, use Git and jj, and evaluate live Scheme as you without further prompts."
+  (cond ((agent-call?) #f)
+        (agent-auto (agent-manual!) (message "Schemer: manual"))
+        ((or agent-busy? agent-view-loading? agent-view-stale? (not agent-view-key)
+             (not (agent-page? (editor-context))))
+         (message "Open the chat and wait for its history before enabling Auto"))
         (else
-         (let ((editor (editor-context)))
-           (set! agent-auto (if (agent-page? editor) agent-origin (agent-editor-scope editor))))
-         (if (agent-check-scope!)
-             (message "Agent: AUTO in ~a" (cadr agent-auto))
-             (message "Agent: open a project file first")))))
+         (set! agent-auto (list (window-id) agent-process agent-view-key))
+         (message "AUTO: file writes, shell and live Scheme enabled for this chat"))))
 
-(define (agent-begin-turn! editor session)
-  (set! agent-auto-turn #f)
-  (if (and session (eq? session agent-auto) (not agent-busy?)
-           (not (agent-call?)) (equal? agent-origin session)
-           (equal? session (agent-editor-scope editor)) (agent-check-scope!))
-      (set! agent-auto-awaiting (list 'turn))
-      (agent-manual!))
-  (set! agent-origin #f))
+(define (agent-begin-turn! session)
+  (unless agent-busy?
+    (set! agent-auto-turn #f)
+    (set! agent-auto-awaiting (and session (agent-same-chat?) session))))
 
 (define (agent-check-chat! notebook)
+  ;; Only the server knows the actual notebook after resolving the project.
   (when agent-auto
-    (let ((root (cadr agent-auto)) (home (home-directory)))
-      (if (and agent-auto-awaiting (not agent-chat-private?) (agent-check-scope!)
-               (equal? notebook
-                       (string-append (agent-chats-folder)
-                                      (if (string-prefix? (string-append home "/") root)
-                                          (substring root (string-length home))
-                                          (string-append "/root" root)))))
-          (set! agent-auto-turn agent-auto-awaiting)
-          (agent-manual!)))
-    (set! agent-auto-awaiting #f)))
+    (if (and (agent-same-chat?) (eq? agent-auto-awaiting agent-auto)
+             (equal? notebook (car agent-view-key)))
+        (set! agent-auto-turn agent-auto)
+        (agent-manual!)))
+  (set! agent-auto-awaiting #f))
 
-(define (agent-live? turn)
-  (and turn (eq? turn agent-auto-turn) agent-busy? (agent-check-scope!)))
+(define (agent-tools)
+  (if (not (agent-same-chat?)) (ai-tools)
+      (cons '("shell" "Auto: run COMMAND in the chat's folder as the user, including builds, Git and jj. No further confirmation. Exit status and last 24000 bytes returned." ("command"))
+            (map (lambda (item)
+                   (if (equal? (car item) "propose-edit")
+                       (list (car item) "Auto: immediately replace unique OLD with NEW in PATH and save. Use empty OLD for a new or empty file. Never overwrite an unsaved draft." (caddr item))
+                       item))
+                 (ai-tools)))))
 
-;; Bound both Git time and output. Compare the raw blob (no filters,
-;; external diffs or stat cache) with BOTH index and HEAD. Run in a
-;; child Guile under timeout; never wait for Git in Hubert.
-(define agent-clean-program
-  '(begin
-     (use-modules (ice-9 popen) (ice-9 textual-ports) (ice-9 regex))
-     (define root (cadr (command-line)))
-     (define file (caddr (command-line)))
-     (define (git . args)
-       (let* ((p (apply open-pipe* OPEN_READ "git" "--literal-pathspecs"
-                        "--no-optional-locks" "--no-replace-objects" "--no-lazy-fetch"
-                        "-c" "core.fsmonitor=false" "-C" root args))
-              (s (get-string-n p 1024)))
-         (unless (and (zero? (close-pipe p)) (string? s) (< (string-length s) 1024))
-           (exit 1))
-         s))
-     (let* ((hash (git "hash-object" "--no-filters" "--" file))
-            (oid (string-drop-right hash 1)))
-       (unless (and (string-match "^([0-9a-f]{40}|[0-9a-f]{64})$" oid)
-                    (equal? (git "rev-parse" "--show-toplevel") (string-append root "\n"))
-                    (equal? (git "ls-files" "-v" "--stage" "--" file)
-                            (string-append "H 100644 " oid " 0\t" file "\n"))
-                    (equal? (git "ls-tree" "HEAD" "--" file)
-                            (string-append "100644 blob " oid "\t" file "\n")))
-         (exit 1)))
-     (display "clean\n")))
+;; Children use Hubert's process group cleanup. Bound output before sending
+;; it to the UI, including a single line from a very large build log.
+(define (agent-child! argv input finish)
+  (when agent-child (error "A command is already running"))
+  (set! agent-child-id (+ 1 agent-child-id))
+  (set! agent-child-deadline (+ (now-ms) (if input 30000 1800000)))
+  (let ((lines '()) (grant agent-auto))
+    (set! agent-child
+      (lambda (kind value)
+        (if (eq? kind 'line)
+            (set! lines (cons value lines))
+            (begin
+              (set! agent-child #f)
+              (process-stop agent-child-id)
+              (finish
+               (if (and (eq? grant agent-auto) (agent-live?))
+                   (cons (if (eqv? value 0) 'ok 'error)
+                         (format "Exit ~a~%~a" value (string-join (reverse lines) "\n")))
+                   '(error . "Auto stopped.")))))))
+    (apply process-start agent-child-id "bash" "-o" "pipefail" "-c"
+           "\"$@\" 2>&1 | tail -c 24000" "schemer" argv)
+    (when input (process-send agent-child-id (format "~s~%" input)))))
 
-(define agent-check-id 810000)
-(define agent-check #f)
-(define agent-clean? #f)
-(define agent-deadline 0)
-
-(define (agent-check-git root file finish)
-  (set! agent-check-id (+ agent-check-id 1))
-  (set! agent-clean? #f)
-  (set! agent-deadline (+ (now-ms) 3000))
-  (process-start agent-check-id "env" "-i" (string-append "PATH=" (getenv "PATH"))
-                 "GIT_CONFIG_NOSYSTEM=1" "GIT_TERMINAL_PROMPT=0" "LC_ALL=C"
-                 "timeout" "-k" "1" "2" "guile" "--no-auto-compile" "-c"
-                 (format "~s" agent-clean-program) root file)
-  (set! agent-check finish))
-
-(add-hook! 'process-output
-  (lambda (id line)
-    (when (and agent-check (eqv? id agent-check-id))
-      (set! agent-clean? (if (or agent-clean? (not (equal? line "clean"))) 'invalid #t)))))
-
-(define (agent-finish-check! ok?)
-  (let ((finish agent-check))
-    (set! agent-check #f)
-    (finish ok?)))
-
-(add-hook! 'process-exit
-  (lambda (id code)
-    (when (and agent-check (eqv? id agent-check-id))
-      (agent-finish-check! (and (eqv? code 0) (eq? agent-clean? #t)
-                                (< (now-ms) agent-deadline))))))
 (add-hook! 'tick
   (lambda ()
-    (when (and agent-check (>= (now-ms) agent-deadline))
-      (process-stop agent-check-id)
-      (agent-finish-check! #f))))
+    (when (and agent-auto (not (output-typed agent-buffer))) (agent-manual!))
+    (when (and agent-child (>= (now-ms) agent-child-deadline))
+      (agent-child 'exit 124))))
+(add-hook! 'process-output
+  (lambda (id line)
+    (when (and agent-child (eqv? id agent-child-id)) (agent-child 'line line))))
+(add-hook! 'process-exit
+  (lambda (id code)
+    (when (and agent-child (eqv? id agent-child-id)) (agent-child 'exit code))))
 
-;; Positive list of simple paths and edits, then veto risky contexts in
-;; BOTH versions (including tokens assembled across the replacement).
-(define (agent-risk? s)
-  (string-match
-   (string-append "secret|credential|password|passwd|token|key|auth|private|passphrase|certificate|"
-                  "config|settings|permission|grant|command|#:ai|agent-call|ai-call|ai-tools|"
-                  "allow|deny|privilege|capabilit|define-option|set-option|bind!|acl|consent|"
-                  "guix|package|flake|guile|init[.]|rc[.]scm|[.]env|api[_-]?key|encrypt|"
-                  "manifest|profile|environment|policy|access|sudo|chmod|chown|"
-                  "system[*! (]|spawn|exec|shell|process-|eval|hook|sandbox|trust|#!|begin_src|load |open-pipe|run-|curl |wget ")
-   (string-downcase s)))
+(define (agent-argument args name)
+  (let ((value (assoc-ref args name)))
+    (unless (string? value) (error "Expected a string" name))
+    value))
 
-(define (agent-file-stamp root path)
-  (let* ((rel (substring path (+ 1 (string-length root)))) (s (lstat path)))
-    (and (string-prefix? (string-append root "/") path)
-         (string-match "^([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.](scm|md|txt|org)$" rel)
-         (not (string-match "(^|/)(agents?|claude|hubert|ai|tools?|prompts?|brief|env|pass|keys?|ssh|system|home|host|build|setup)[./]"
-                            (string-downcase rel)))
-         (not (agent-risk? rel)) (not (agent-blocked-path? path))
-         (not (agent-private-path? path))
-         (equal? path (canonicalize-path path))
-         (equal? agent-auto (agent-scope (path-parent path)))
-         (eq? 'regular (stat:type s)) (= 1 (stat:nlink s))
-         (= #o644 (stat:perms s)) (< 0 (stat:size s) 65536)
-         (list (stat:dev s) (stat:ino s) (stat:size s)
-               (stat:ctime s) (stat:ctimensec s)))))
-
-(define (agent-snapshot turn path old new)
-  (and (agent-live? turn)
-       (not (equal? old new)) (not (string-null? (string-trim-both old)))
-       (every (lambda (s) (and (< (string-length s) 512)
-                               (string-match "^[A-Za-z0-9 ,._-]+$" s))) (list old new))
-       (let* ((root (cadr agent-auto)) (stamp (agent-file-stamp root path))
-              (before (and stamp (call-with-input-file path
-                                   (lambda (port)
-                                     (set-port-encoding! port "UTF-8")
-                                     (set-port-conversion-strategy! port 'error)
-                                     ((@ (ice-9 textual-ports) get-string-n) port 65536)))))
-              (at (and before (string-contains before old)))
-              (after (and at (string-append (substring before 0 at) new
-                                            (substring before (+ at (string-length old)))))))
-         (and at (not (string-contains before old (+ at 1)))
-              (not (string-index before #\nul))
-              (not (agent-risk? before)) (not (agent-risk? after))
-              (equal? before (or (buffer-text path) before))
-              (list turn root path old new stamp before after)))))
-
-;; Revalidate on both sides of the asynchronous Git check. Hubert makes
-;; the final check atomically with removing the marks, not another edit.
-(define (agent-try-answer id finish turn root path old new stamp before after)
-  (define (unchanged?)
-    (and (agent-live? turn)
-         (equal? stamp (agent-file-stamp root path))
-         (equal? after (buffer-text path))))
-  (define (checked clean?)
-    (finish
-     (false-if-exception
-      (and clean? (unchanged?)
-           (equal? (answer-proposal-by-id id #t before) (list path old new new #t))
-           (cons 'ok (format "AUTO accepted proposal ~a in ~a (not saved)." id path))))))
-  (and (exact-integer? id) (> id 0) (unchanged?) (not agent-check)
-       (begin (agent-check-git root (substring path (+ 1 (string-length root))) checked) #t)))
-
-;; Observe only the dynamic extent of this direct ai-call, including
-;; across Hubert's suspend/resume. Do not replace the registered command,
-;; parse its prose, or re-run a proposal to get its number.
-(define agent-observe (make-parameter #f))
-(when (defined? 'propose-for-agent)
-  (let ((original propose-for-agent))
-    (set! propose-for-agent
-          (lambda (path old new)
-            (let* ((observe (agent-observe))
-                   (record (and observe (false-if-exception (observe path old new))))
-                   (id (original path old new)))
-              (when record (record id))
-              id)))))
+(define (agent-auto-call name args finish)
+  (define (arg name) (agent-argument args name))
+  (let* ((context (agent-view-context))
+         (folder (if (pair? context) (cadar context) (home-directory))))
+    (cond
+     ((equal? name "shell")
+      (agent-child! (list "sh" "-c" "cd \"$1\" && exec sh -c \"$2\" </dev/null"
+                          "schemer" folder (arg "command")) #f finish))
+     ((equal? name "propose-edit")
+      (let* ((path (expand-home (arg "path")))
+             (file (if (string-prefix? "/" path) path (string-append folder "/" path)))
+             (input (list file (arg "old") (arg "new") (buffer-text file))))
+        (when (agent-blocked-path? file) (error "Path unavailable" file))
+        (when (> (string-length (format "~s" input)) 1800000)
+          (error "Edit too large. Use a smaller change or shell."))
+        (agent-child! (list "guile" "--no-auto-compile" "-s"
+                            (string-append agent-root "/hubert/write-edit.scm"))
+                      input finish)))
+     (else
+      ;; Only commands explicitly registered as tools may be dispatched.
+      ;; In particular the model cannot toggle Auto via the command registry.
+      (let ((cmd (find-command (string->symbol name))))
+        (finish
+         (if (and cmd (eq? (command-ai cmd) 'ask))
+             (cons 'ok (result->text
+                        (apply (command-proc cmd)
+                               (map (lambda (p) (arg (symbol->string p))) (command-params cmd)))))
+             (ai-call name args))))))))
 
 (define* (agent-call id name args #:optional page-offset)
-  (let ((turn agent-auto-turn) (process agent-process)
-        (count 0) (snapshot #f) (number #f))
-    (define (observe path old new)
-      (set! count (+ 1 count))
-      (and (= count 1) (= 3 (length args)) (string? (assoc-ref args "path"))
-           (equal? old (assoc-ref args "old")) (equal? new (assoc-ref args "new"))
-           (begin
-             (set! snapshot (agent-snapshot turn path old new))
-             (lambda (id) (set! number id)))))
-    (let ((r (parameterize ((agent-observe (and turn (equal? name "propose-edit") observe)))
-               (if (and page-offset (equal? name "read-file") (defined? 'agent-page-reader))
-                   (let ((page #f))
-                     (define (read-page p)
-                       (let ((value (%query (list 'buffer-text p page-offset))))
-                         (cond ((not value) (set! page (cons 'disk (canonicalize-path p))) "")
-                               ((eq? value 'past-end) (error 'read-file "offset is past the end"))
-                               ((string? value) value)
-                               (else (set! page (cons 'buffer value)) ""))))
-                     (let ((result (parameterize ((agent-page-reader read-page)) (ai-call name args))))
-                       (if (and page (eq? (car result) 'ok)) page result)))
-                   (ai-call name args)))))
-      (define (finish accepted)
-        (when (= process agent-process)
-          (let ((result (or accepted r)))
-            (agent-send (list 'result id (car result) (cdr result))))))
-      (unless (and snapshot (= count 1) (eq? 'ok (car r))
-                   (false-if-exception (apply agent-try-answer number finish snapshot)))
-        (finish #f)))))
+  (let ((process agent-process))
+    (define (finish r)
+      (when (= process agent-process)
+        (agent-send (list 'result id (car r) (cdr r)))))
+    (catch #t
+      (lambda ()
+        (cond
+         ((and page-offset (equal? name "read-file") (defined? 'agent-page-reader))
+          (let ((page #f))
+            (define (read-page p)
+              (let ((value (%query (list 'buffer-text p page-offset))))
+                (cond ((not value) (set! page (cons 'disk (canonicalize-path p))) "")
+                      ((eq? value 'past-end) (error 'read-file "offset is past the end"))
+                      ((string? value) value)
+                      (else (set! page (cons 'buffer value)) ""))))
+            (let ((result (parameterize ((agent-page-reader read-page)) (ai-call name args))))
+              (finish (if (and page (eq? (car result) 'ok)) page result)))))
+         ((agent-live?)
+          (parameterize ((agent-call? #t)) (agent-auto-call name args finish)))
+         (else (finish (ai-call name args)))))
+      (lambda (key . data) (finish (cons 'error (format "~a ~s" key data)))))))
 
 (add-hook! 'proposal-answered
   (lambda (note) (set! agent-notes (cons note agent-notes))))
@@ -392,6 +269,7 @@ the protocol of agent/serve.scm on stdin and stdout.")
   ;; after the last "> ", and answers go in above what you type.
   ;; Each window owns its buffers. Closing the page also drops its input.
   (unless (output-typed agent-buffer)
+    (agent-manual!)
     (set! agent-view-key #f)
     (set! agent-view-stale? #t)
     (output-buffer agent-buffer)
@@ -517,7 +395,7 @@ line) then end the page."
   (set! agent-live-jobs '()))
 
 (define (agent-history! editor)
-  (when (and (option 'agent-pi-session) (not agent-busy?))
+  (when (not agent-busy?)
     (set! agent-view (+ 1 agent-view))
     (set! agent-view-loading? #t)
     ;; Retain only the location. A large selection is needed once.
@@ -532,6 +410,8 @@ line) then end the page."
 
 (define (agent-restore! generation notebook name rows pending)
   (when (= generation agent-view)
+    (when (and agent-auto (not (equal? agent-view-key (cons notebook name))))
+      (agent-manual!))
     (set! agent-view-loading? #f)
     (set! agent-live-jobs (map car pending))
     (let ((draft (output-typed agent-buffer)) (key (cons notebook name)))
@@ -581,7 +461,7 @@ line) then end the page."
 
 (define (agent-view-context)
   ;; Subsequent questions on the chat page keep the original folder,
-  ;; without repeating a stale selection or approving another Auto edit.
+  ;; without repeating a stale selection.
   (let ((folder (assq 'folder agent-view-editor)) (file (assq 'file agent-view-editor)))
     (cond ((and folder (string? (cadr folder))) (list folder))
           ((and file (string? (cadr file))) (list (list 'folder (path-parent (cadr file)))))
@@ -592,20 +472,19 @@ line) then end the page."
 page with your cursor and selection noted; write the question and send it
 with Ctrl+Enter."
   (let ((editor (editor-context)))
-    (when (and agent-busy? (option 'agent-pi-session) (not (agent-page? editor)))
+    (when (and agent-busy? (not (agent-page? editor)))
       (error 'agent-ask "Wait for the running turn or stop it before switching projects"))
     (agent-page!)
     (unless (agent-page? editor)
-      (set! agent-origin (and (defined? 'agent-call?) (not (agent-call?)) (agent-editor-scope editor)))
-      (when (and agent-origin (defined? (quote output-folder))) (output-folder agent-buffer (cadr agent-origin)))
       (set! agent-pending-editor editor)
-      (if (option 'agent-pi-session) (agent-history! editor)
-          (agent-write (agent-about editor))))
+      (agent-history! editor)
+      (when (and (defined? 'output-folder) (pair? (agent-view-context)))
+        (output-folder agent-buffer (cadar (agent-view-context)))))
     (agent-turn-to-page)))
 
 (define-command (agent-send-input)
   "Send what you wrote on the *agent* page."
-  (when (and (option 'agent-pi-session) agent-view-stale? (not agent-view-loading?))
+  (when (and agent-view-stale? (not agent-view-loading?))
     (agent-history! agent-view-editor))
   (when agent-view-loading? (error 'agent-send-input "Waiting for chat history"))
   (let* ((session agent-auto)
@@ -617,14 +496,14 @@ with Ctrl+Enter."
                           agent-pending-editor
                           (append agent-pending-editor
                                   (list (cons 'notes (reverse agent-notes)))))))
-          (agent-begin-turn! editor session)
-          (set! agent-pending-editor (if (option 'agent-pi-session) (agent-view-context) '()))
+          (agent-begin-turn! session)
+          (set! agent-pending-editor (agent-view-context))
           (set! agent-notes '())
           (agent-track! typed)
           (agent-break! 2)
           (set! agent-busy? #t)
           (agent-send (append (list 'ask (cons 'text text) (cons 'editor editor)
-                                    (cons 'tools (ai-tools)))
+                                    (cons 'tools (agent-tools)))
                               (agent-environment editor)))))))
 
 (define-command (agent-ctrl-enter)
@@ -652,15 +531,20 @@ selection."
   "Turn to the *agent* page."
   (let ((editor (editor-context)))
     (agent-turn-to-page)
-    (when (and (option 'agent-pi-session) agent-view-stale?)
+    (when (and agent-view-stale? (not agent-view-loading?))
       (set! agent-pending-editor
         (if (and (agent-page? editor) (pair? agent-view-editor)) agent-view-editor editor))
       (agent-history! agent-pending-editor))))
 
+(define (agent-target)
+  (let ((editor (editor-context)))
+    (if (and (agent-page? editor) (pair? (agent-view-context)))
+        (agent-view-context) editor)))
+
 (define-command (agent-model model)
   "Choose the model of this folder's chats, as \"provider/model\" (written
 on the #+MODEL: line of its brief)."
-  (agent-send (list 'model model (cons 'editor (editor-context)))))
+  (agent-send (list 'model model (cons 'editor (agent-target)))))
 
 (define-command (agent-effort)
   "Choose reasoning effort for this folder. Model support varies."
@@ -683,12 +567,12 @@ the brief alone."
       (message "Agent: a turn is running; stop it first (agent-stop)")
       (begin
         (message "Agent: starting a new chat")
-        (agent-send (list 'new-chat (cons 'editor (editor-context)))))))
+        (agent-send (list 'new-chat (cons 'editor (agent-target)))))))
 
 (define-command (agent-notebook)
   "Show this folder's notebook: brief.org, tasks.org, inbox.org, the chat,
 old chats and jobs."
-  (agent-send (list 'notebook (cons 'editor (editor-context)))))
+  (agent-send (list 'notebook (cons 'editor (agent-target)))))
 
 (define (agent-environment editor)
   ;; ((environment "NAME=VALUE" ...)) of the project in EDITOR, for a job's
@@ -704,7 +588,7 @@ on a copy and reports back with a diff. DONE-WHEN says when it is done.
 CHECK is a command that proves it, such as make check: it runs in the copy
 at the end and its result is in the report; leave it empty for none."
   (let* ((current (editor-context))
-         (editor (if (and (option 'agent-pi-session) (agent-page? current)
+         (editor (if (and (agent-page? current)
                           (pair? agent-view-editor))
                      (agent-view-context) current)))
     (agent-send (append (list 'job (cons 'task task) (cons 'done-when done-when) (cons 'check check))
@@ -715,7 +599,7 @@ at the end and its result is in the report; leave it empty for none."
   "Take a finished or stopped job: its changes become proposals in your
 buffers, to accept or reject one by one. The job is the one whose folder
 you are in, else this folder's newest. Edit its diff.patch first to take less."
-  (agent-send (list 'accept-job (cons 'editor (editor-context)))))
+  (agent-send (list 'accept-job (cons 'editor (agent-target)))))
 
 (define-command (agent-restart)
   "End the harness; it starts again with the next question. A turn that
@@ -746,7 +630,7 @@ was running continues from its saved chat when you ask again."
 (define (agent-event datum)
   (when (memq (car datum) '(done error stopped new-chat))
     (set! agent-auto-turn #f) (set! agent-auto-awaiting #f))
-  (when (memq (car datum) '(new-chat queued)) (agent-manual!))
+  (when (memq (car datum) '(new-chat stopped error)) (agent-manual!))
   (case (car datum)
     ((history) (apply agent-restore! (cdr datum)))
     ((job-update) (apply agent-job-update! (cdr datum)))
@@ -784,7 +668,9 @@ was running continues from its saved chat when you ask again."
             (agent-check-chat! (cadr datum)))
     ((new-chat)
      (agent-page!)
+     (agent-detach-view!)
      (agent-end-turn! "[new chat, from the brief]")
+     (agent-history! agent-view-editor)
      (message "Agent: new chat"))
     ((note) (message "Agent: ~a" (cadr datum)))
     ((notebook) (open-folder (cadr datum)))
@@ -812,7 +698,7 @@ was running continues from its saved chat when you ask again."
                    (and (= (length extra) 2) (eq? (car extra) 'disk-page)
                         (integer? (cadr extra)) (cadr extra)))))
     ((confirm)
-     (let ((yes (confirm "The agent asks" (caddr datum) "Go on")))
+     (let ((yes (or (agent-live?) (confirm "The agent asks" (caddr datum) "Go on"))))
        (agent-send (list 'answer (cadr datum) yes))))
     (else (log-line "agent: unknown event ~s" datum))))
 
@@ -859,7 +745,7 @@ was running continues from its saved chat when you ask again."
                (tokens (or (agent-status-ref 'tokens) 0))
                (cost (agent-status-ref 'cost))
                (limit (agent-status-ref 'limit))
-               (jobs (if (and (option 'agent-pi-session) agent-view-key
+               (jobs (if (and agent-view-key
                               (equal? (car agent-view-key) (agent-status-ref 'notebook)))
                          (length agent-live-jobs)
                          (or (agent-status-ref 'jobs) 0))))
