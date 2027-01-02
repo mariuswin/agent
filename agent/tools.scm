@@ -9,7 +9,9 @@
   #:use-module (agent store)
   #:use-module (json)
   #:use-module (ice-9 match)
-  #:use-module (ice-9 rdelim)
+  #:use-module (ice-9 binary-ports)
+  #:use-module (ice-9 textual-ports)
+  #:use-module (ice-9 iconv)
   #:use-module (ice-9 exceptions)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
@@ -17,7 +19,7 @@
             tool-schemas find-tool all-tools
             call-tool use-remote-tools! current-tools
             tool-error expand
-            large-result-tokens page-text integer-argument
+            large-result-tokens page-text page-file page-cancelled? page-offset integer-argument
             blocked-path? set-extra-blocked!))
 
 (define-record-type <tool>
@@ -105,18 +107,19 @@ may write it as a string."
           ((and (real? n) (integer? n)) (inexact->exact n))
           (else (tool-error "~a must be a whole number." name)))))
 
-(define (page-text text offset limit)
+(define* (page-text text offset limit #:optional (base 1) (more? #f))
   "TEXT from line OFFSET (from 1) on, at most LIMIT lines and never more
 than a large result; #f for either: from the start, as far as it goes. When
 that is not the whole text a last line says which lines these are and how
 to read on."
   (let ((most (* 4 (large-result-tokens))))
-    (if (and (not offset) (not limit) (<= (string-length text) most))
+    (if (and (not more?) (= base 1) (not offset) (not limit) (<= (string-length text) most))
         text
         (let* ((lines (string-split (if (string-suffix? "\n" text) (string-drop-right text 1) text)
                                     #\newline))
                (total (length lines))
-               (first (max 1 (or offset 1)))
+               (first (if (and offset (negative? offset))
+                          (max 1 (+ total offset 1)) (max 1 (or offset 1))))
                (rest (if (> first total)
                          (tool-error "offset ~a is after the end: the text has ~a lines." first total)
                          (list-tail lines (1- first))))
@@ -129,16 +132,23 @@ to read on."
                 (loop (1+ n) (+ size (string-length (car ls)) 1) (cdr ls))
                 (let* ((cut? (and (zero? n) (pair? ls))) ; one line longer than a page
                        (n (if cut? 1 n))
-                       (end (+ first n -1)))
+                       (start (+ base first -1))
+                       (end (+ start n -1))
+                       (total (+ base total -1)))
                   (string-append
                    (if cut?
                        (string-append (substring (car rest) 0 room)
-                                      (format #f "\n[line ~a is cut off; it has ~a characters]"
-                                              first (string-length (car rest))))
+                                      (if (and more? (null? (cdr rest)))
+                                          (format #f "\n[line ~a is cut off]" start)
+                                          (format #f "\n[line ~a is cut off; it has ~a characters]"
+                                                  start (string-length (car rest)))))
                        (string-join (list-head rest n) "\n"))
-                   (cond ((< end total)
-                          (format #f "\n[lines ~a-~a of ~a; read on with offset ~a]" first end total (1+ end)))
-                         ((> first 1) (format #f "\n[lines ~a-~a of ~a]" first end total))
+                   (cond ((and (negative? base) (= end -1)) "")
+                         ((or more? (negative? base))
+                          (format #f "\n[lines ~a-~a; read on with offset ~a]" start end (1+ end)))
+                         ((< end total)
+                          (format #f "\n[lines ~a-~a of ~a; read on with offset ~a]" start end total (1+ end)))
+                         ((> start 1) (format #f "\n[lines ~a-~a of ~a]" start end total))
                          (else ""))))))))))
 
 ;;; Tools from Hubert
@@ -153,18 +163,19 @@ to read on."
         ((eq? v 'null) "")
         (else (scm->json-string v))))
 
-;; Hubert's read-file gives the whole text of a buffer or file. The harness
-;; hands it to the model a page at a time, so the tool gets two arguments
-;; more here; Hubert still checks and answers every call.
+;; Hubert checks every call and answers with buffer text or an authorized
+;; disk path. Only the harness needs the paging arguments.
+(define page-offset (make-parameter 1))
+
 (define (paged? name params)
   (and (string=? name "read-file") (equal? params '("path"))))
 
 (define page-params
-  '((offset . ((type . "integer") (description . "first line to read, from 1")))
+  '((offset . ((type . "integer") (description . "first line from 1, or -N for the last N lines")))
     (limit . ((type . "integer") (description . "number of lines")))))
 
 (define page-doc
-  " A long file comes a page at a time; its last line then says how to read on: call again with OFFSET (first line, from 1), and LIMIT (number of lines) for fewer.")
+  " A long file comes a page at a time; its last line then says how to read on: call again with OFFSET (first line from 1, or -N for the last N lines), and LIMIT (number of lines) for fewer.")
 
 (define (use-remote-tools! specs call)
   "Replace the tools with SPECS, a list of (name doc (param ...)) from
@@ -181,6 +192,8 @@ Hubert, in their order, followed by the tools defined with #:keep?.
                                 (match (call name (map (lambda (a) (cons (car a) (argument->string (cdr a))))
                                                        args))
                                   (('ok . text) text)
+                                  (('disk . path) (cons 'disk path))
+                                  (('buffer . data) (cons 'buffer data))
                                   (('error . text) (cons 'error text)))))
                          (schema (string-params params)))
                     (if (paged? name params)
@@ -191,8 +204,16 @@ Hubert, in their order, followed by the tools defined with #:keep?.
                                    (lambda (args)
                                      (let* ((offset (integer-argument args "offset"))
                                             (limit (integer-argument args "limit"))
-                                            (r (run (filter (lambda (a) (equal? (car a) "path")) args))))
-                                       (if (string? r) (page-text r offset limit) r)))
+                                            (r (parameterize ((page-offset (or offset 1)))
+                                                 (run (filter (lambda (a) (equal? (car a) "path")) args)))))
+                                       (match r
+                                         (('buffer base text)
+                                          (page-text text (and offset 1) limit base (> (string-length text) 8000)))
+                                         (('disk . file)
+                                          (when (blocked-path? file) (tool-error "Path not available."))
+                                          (page-file file offset limit))
+                                         ((? string?) (page-text r offset limit))
+                                         (_ r))))
                                    #f)
                         (make-tool name doc schema run #f)))))
                specs)))))
@@ -226,20 +247,64 @@ and private folders in a chat that is not private."
 
 ;;; read_file
 
-(define (read-lines file)
-  (call-with-input-file file
-    (lambda (port)
-      (let loop ((acc '()))
-        (let ((line (read-line port)))
-          (if (eof-object? line) (reverse acc) (loop (cons line acc))))))
-    #:encoding "UTF-8"))
+(define page-cancelled? (make-parameter (const #f)))
+
+(define (page-file file offset limit)
+  ;; Scan fixed-size byte blocks. Latin-1 keeps byte positions identical to
+  ;; string indices, including when a UTF-8 character crosses a boundary.
+  (define block 65536)
+  (define tail? (and offset (negative? offset)))
+  (define (position port size)
+    (let scan ((pos (if tail? size 0))
+               (left (if tail? (- offset) (max 0 (1- (or offset 1))))))
+      (when ((page-cancelled?)) (tool-error "Read cancelled."))
+      (cond
+       ((zero? left) pos)
+       ((and tail? (zero? pos)) 0)
+       ((and (not tail?) (>= pos size)) (tool-error "offset ~a is after the end." offset))
+       (else
+        (let ((start (if tail? (max 0 (- pos block)) pos)))
+          (seek port start SEEK_SET)
+          (let* ((bytes (get-bytevector-n port (if tail? (- pos start) (min block (- size pos)))))
+                 (s (if (eof-object? bytes) (tool-error "file changed while reading")
+                        (bytevector->string bytes "ISO-8859-1")))
+                 (len (string-length s)))
+            (let* ((end (if tail? (min len (- size start 1)) len))
+                   (count (string-count s #\newline 0 end)))
+              (if (< count left)
+                  (scan (if tail? start (+ start len)) (- left count))
+                  (let find ((i (if tail? end 0)) (left left))
+                    (let ((j (if tail? (string-rindex s #\newline 0 i) (string-index s #\newline i))))
+                      (if (= left 1) (+ start j 1)
+                          (find (if tail? j (1+ j)) (1- left)))))))))))))
+  (unless (eq? 'regular (stat:type (stat file))) (tool-error "Not a regular file."))
+  (let ((port (open file (logior O_RDONLY O_NONBLOCK))))
+    (dynamic-wind
+      (const #t)
+      (lambda ()
+        (let* ((info (stat port))
+               (_ (unless (eq? 'regular (stat:type info)) (tool-error "Not a regular file.")))
+               (size (stat:size info))
+               (start (position port size))
+               ;; Preserve the exact line count when the remainder fits in
+               ;; one block. Never scan a large file just to count its lines.
+               (cap (if (and (not limit) (<= (- size start) block))
+                        block (* 4 (large-result-tokens)))))
+          (when (and (> start 0) (>= start size)) (tool-error "offset ~a is after the end." offset))
+          (seek port start SEEK_SET)
+          (set-port-encoding! port "UTF-8")
+          (let* ((chunk (get-string-n port (1+ cap)))
+                 (text (if (eof-object? chunk) "" chunk))
+                 (more? (> (string-length text) cap)))
+            (page-text text (and offset 1) limit (if (and tail? (> start 0)) offset (max 1 (or offset 1))) more?))))
+      (lambda () (close-port port)))))
 
 (define (arg args name default)
   (let ((v (assoc-ref args name)))
     (if (or (not v) (eq? v 'null)) default v)))
 
 (define-tool "read_file"
-  "Read a text file. PATH is absolute, relative to the current folder, or starts with ~/. OFFSET (first line, from 1) and LIMIT (number of lines) read part of a long file; a page that is not the whole file ends with a line that says how to read on."
+  "Read a text file. PATH is absolute, relative to the current folder, or starts with ~/. OFFSET (first line from 1, or -N for the last N lines) and LIMIT (number of lines) read part of a long file; a page that is not the whole file ends with a line that says how to read on."
   '((type . "object")
     (properties . ((path . ((type . "string")))
                    (offset . ((type . "integer")))
@@ -257,4 +322,6 @@ and private folders in a chat that is not private."
         (tool-error "~a does not exist." path))
       (when (file-is-directory? file)
         (tool-error "~a is a folder." path))
-      (page-text (string-join (read-lines file) "\n") offset limit))))
+      (let ((page (page-file file offset limit)))
+        (if (and (not offset) (not limit) (string-suffix? "\n" page))
+            (string-drop-right page 1) page)))))

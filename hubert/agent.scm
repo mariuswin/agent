@@ -64,6 +64,10 @@ none. Takes effect at agent-restart.")
 what is in them stays out of other chats. Takes effect at agent-restart."
   (set! agent-private-folders (append agent-private-folders folders)))
 
+(define-option agent-pi-session (getenv "SCHEMER_PI_SESSION")
+  "Optional experimental session name. Applies at agent-restart with a
+Schemer checkout that supports --serve-pi. Leave unset for normal chats.")
+
 (define (agent-default-command)
   ;; The harness reads the providers' keys from passage or KeePassXC itself.
   (append
@@ -82,9 +86,11 @@ what is in them stays out of other chats. Takes effect at agent-restart."
        '())
    ;; An installed harness (Schemium's schemer package), else this
    ;; repository through Nix.
-   (if (search-path (parse-path (or (getenv "PATH") "")) "schemer")
-       (list "schemer" "--serve")
-       (list "nix" "run" agent-root "--" "--serve"))))
+   (cond ((option 'agent-pi-session)
+          => (lambda (name) (list "schemer" "--serve-pi" name)))
+         ((search-path (parse-path (or (getenv "PATH") "")) "schemer")
+          (list "schemer" "--serve"))
+         (else (list "nix" "run" agent-root "--" "--serve")))))
 
 (define-option agent-command #f
   "The harness to start, a program and its arguments, or #f for the
@@ -348,7 +354,7 @@ the protocol of agent/serve.scm on stdin and stdout.")
               (when record (record id))
               id)))))
 
-(define (agent-call id name args)
+(define* (agent-call id name args #:optional page-offset)
   (let ((turn agent-auto-turn) (process agent-process)
         (count 0) (snapshot #f) (number #f))
     (define (observe path old new)
@@ -359,7 +365,17 @@ the protocol of agent/serve.scm on stdin and stdout.")
              (set! snapshot (agent-snapshot turn path old new))
              (lambda (id) (set! number id)))))
     (let ((r (parameterize ((agent-observe (and turn (equal? name "propose-edit") observe)))
-               (ai-call name args))))
+               (if (and page-offset (equal? name "read-file") (defined? 'agent-page-reader))
+                   (let ((page #f))
+                     (define (read-page p)
+                       (let ((value (%query (list 'buffer-text p page-offset))))
+                         (cond ((not value) (set! page (cons 'disk (canonicalize-path p))) "")
+                               ((eq? value 'past-end) (error 'read-file "offset is past the end"))
+                               ((string? value) value)
+                               (else (set! page (cons 'buffer value)) ""))))
+                     (let ((result (parameterize ((agent-page-reader read-page)) (ai-call name args))))
+                       (if (and page (eq? (car result) 'ok)) page result)))
+                   (ai-call name args)))))
       (define (finish accepted)
         (when (= process agent-process)
           (let ((result (or accepted r)))
@@ -376,7 +392,10 @@ the protocol of agent/serve.scm on stdin and stdout.")
   ;; after the last "> ", and answers go in above what you type.
   ;; Each window owns its buffers. Closing the page also drops its input.
   (unless (output-typed agent-buffer)
+    (set! agent-view-key #f)
+    (set! agent-view-stale? #t)
     (output-buffer agent-buffer)
+    (when (defined? 'proposal-chat!) (proposal-chat! agent-buffer))
     (when (defined? 'output-type) (output-type agent-buffer "agent.md"))
     (output-input agent-buffer)
     (agent-write "> ")))
@@ -477,21 +496,118 @@ line) then end the page."
     (and n (equal? (cadr n) agent-buffer)
          (let ((f (assq 'file editor))) (not (and f (cadr f)))))))
 
+;; The page belongs to one named notebook at a time. Match replies to
+;; the request that opened it, even when two project switches race.
+(define agent-view 0)
+(define agent-view-key #f)
+(define agent-view-editor '())
+(define agent-drafts '())
+(define agent-view-loading? #f)
+(define agent-view-stale? #t)
+(define agent-job-lines '())
+(define agent-live-jobs '())
+
+(define (agent-detach-view!)
+  ;; The page and unsent draft outlive a harness. Retain the notebook
+  ;; key until the next successful history reply identifies its owner.
+  (set! agent-view (+ 1 agent-view))
+  (set! agent-view-loading? #f)
+  (set! agent-view-stale? #t)
+  (set! agent-job-lines '())
+  (set! agent-live-jobs '()))
+
+(define (agent-history! editor)
+  (when (and (option 'agent-pi-session) (not agent-busy?))
+    (set! agent-view (+ 1 agent-view))
+    (set! agent-view-loading? #t)
+    ;; Retain only the location. A large selection is needed once.
+    (set! agent-view-editor (filter (lambda (item) (memq (car item) '(file folder))) editor))
+    (agent-send (list 'history (cons 'generation agent-view) (cons 'editor agent-view-editor)))))
+
+(define (agent-history-row row)
+  (let ((role (car row)) (text (cadr row)))
+    (string-append (cond ((eq? role 'user) "> ")
+                         ((eq? role 'assistant) "") (else "Job · "))
+                   text "\n\n")))
+
+(define (agent-restore! generation notebook name rows pending)
+  (when (= generation agent-view)
+    (set! agent-view-loading? #f)
+    (set! agent-live-jobs (map car pending))
+    (let ((draft (output-typed agent-buffer)) (key (cons notebook name)))
+      (when (and draft (not agent-busy?))
+        (when (or agent-view-stale? (not (equal? key agent-view-key)))
+          ;; Store only nonempty drafts for inactive notebooks.
+          (when (and agent-view-key (not (equal? key agent-view-key)))
+            (let ((next (or (assoc-ref agent-drafts key) '("" 0))))
+              (set! agent-drafts
+                (filter (lambda (item) (not (member (car item) (list key agent-view-key))))
+                        agent-drafts))
+              (unless (string-null? (car draft))
+                (set! agent-drafts (cons (cons agent-view-key draft) agent-drafts)))
+              (set! draft next))
+            (set! agent-notes '()))
+          (set! agent-view-key key)
+          (set! agent-view-stale? #f)
+          (set! agent-open #f)
+          (set! agent-line "")
+          (set! agent-blank 2)
+          (set! agent-tool-last? #f)
+          (output-clear agent-buffer)
+          (output-append agent-buffer
+            (string-append
+             (format "Session ~a · ~a\n\n" name (abbreviate notebook))
+             (apply string-append (map agent-history-row rows))
+             (apply string-append
+                    (map (lambda (item) (format "[running ~a] ~a\n" (car item) (cadr item))) pending))))
+          (output-input agent-buffer)
+          (agent-write "> ")
+          (output-set-input agent-buffer (car draft) (or (cadr draft) (string-length (car draft)))))
+        (when (pair? agent-pending-editor) (agent-write (agent-about agent-pending-editor)))))))
+
+(define (agent-job-update! generation id state text)
+  (when (and (= generation agent-view) (output-typed agent-buffer))
+    (when id
+      (set! agent-live-jobs (filter (lambda (job) (not (equal? id job))) agent-live-jobs))
+      (when (eq? state 'running) (set! agent-live-jobs (cons id agent-live-jobs))))
+    (let ((line (if (eq? state 'finished) text
+                    (format "[~a~a] ~a" state (if id (string-append " " id) "") text))))
+      ;; Append above the editable input. Never clear or refocus the
+      ;; page for a job event, even when the cursor is reading history.
+      (if agent-busy?
+          (set! agent-job-lines (cons line agent-job-lines))
+          (begin (output-append agent-buffer (string-append "\n" line "\n\n> "))
+                 (message "Agent: ~a" (car (string-split line #\newline))))))))
+
+(define (agent-view-context)
+  ;; Subsequent questions on the chat page keep the original folder,
+  ;; without repeating a stale selection or approving another Auto edit.
+  (let ((folder (assq 'folder agent-view-editor)) (file (assq 'file agent-view-editor)))
+    (cond ((and folder (string? (cadr folder))) (list folder))
+          ((and file (string? (cadr file))) (list (list 'folder (path-parent (cadr file)))))
+          (else '()))))
+
 (define-command (agent-ask)
   "Ask the assistant about what you are looking at: turns to the *agent*
 page with your cursor and selection noted; write the question and send it
 with Ctrl+Enter."
   (let ((editor (editor-context)))
+    (when (and agent-busy? (option 'agent-pi-session) (not (agent-page? editor)))
+      (error 'agent-ask "Wait for the running turn or stop it before switching projects"))
     (agent-page!)
     (unless (agent-page? editor)
       (set! agent-origin (and (defined? 'agent-call?) (not (agent-call?)) (agent-editor-scope editor)))
       (when (and agent-origin (defined? (quote output-folder))) (output-folder agent-buffer (cadr agent-origin)))
       (set! agent-pending-editor editor)
-      (agent-write (agent-about editor)))
+      (if (option 'agent-pi-session) (agent-history! editor)
+          (agent-write (agent-about editor))))
     (agent-turn-to-page)))
 
 (define-command (agent-send-input)
   "Send what you wrote on the *agent* page."
+  (when (and (option 'agent-pi-session) agent-view-stale? (not agent-view-loading?))
+    (agent-history! agent-view-editor))
+  (when agent-view-loading? (error 'agent-send-input "Waiting for chat history"))
   (let* ((session agent-auto)
          (typed (output-take-input agent-buffer))
          (text (string-trim-both typed)))
@@ -502,7 +618,7 @@ with Ctrl+Enter."
                           (append agent-pending-editor
                                   (list (cons 'notes (reverse agent-notes)))))))
           (agent-begin-turn! editor session)
-          (set! agent-pending-editor '())
+          (set! agent-pending-editor (if (option 'agent-pi-session) (agent-view-context) '()))
           (set! agent-notes '())
           (agent-track! typed)
           (agent-break! 2)
@@ -534,20 +650,29 @@ selection."
 
 (define-command (agent-show)
   "Turn to the *agent* page."
-  (agent-turn-to-page))
+  (let ((editor (editor-context)))
+    (agent-turn-to-page)
+    (when (and (option 'agent-pi-session) agent-view-stale?)
+      (set! agent-pending-editor
+        (if (and (agent-page? editor) (pair? agent-view-editor)) agent-view-editor editor))
+      (agent-history! agent-pending-editor))))
 
 (define-command (agent-model model)
   "Choose the model of this folder's chats, as \"provider/model\" (written
 on the #+MODEL: line of its brief)."
   (agent-send (list 'model model (cons 'editor (editor-context)))))
 
-(define-command (agent-effort level)
-  "Set this folder's Responses effort: inherit, default, none, minimal,
-low, medium, high or xhigh. The model decides which levels it supports."
-  (let ((editor (editor-context)))
-    (agent-send (list 'effort level
-                      (cons 'editor (if (and (agent-page? editor) (pair? agent-pending-editor))
-                                        agent-pending-editor editor))))))
+(define-command (agent-effort)
+  "Choose reasoning effort for this folder. Model support varies."
+  (let* ((editor (editor-context))
+         (target (if (and (agent-page? editor) (pair? agent-pending-editor))
+                     agent-pending-editor editor))
+         (level (pick "Reasoning effort" 'items
+                      (cons* (candidate "inherit" "inherit" "Use the harness setting")
+                             (candidate "default" "default" "Let the provider decide")
+                             (map (lambda (s) (candidate s s))
+                                  '("none" "minimal" "low" "medium" "high" "xhigh"))))))
+    (when level (agent-send (list 'effort level (cons 'editor target))))))
 
 (define-command (agent-new-chat)
   "Start a new chat in this folder: the brief is brought up to date, the
@@ -578,7 +703,10 @@ old chats and jobs."
 on a copy and reports back with a diff. DONE-WHEN says when it is done.
 CHECK is a command that proves it, such as make check: it runs in the copy
 at the end and its result is in the report; leave it empty for none."
-  (let ((editor (editor-context)))
+  (let* ((current (editor-context))
+         (editor (if (and (option 'agent-pi-session) (agent-page? current)
+                          (pair? agent-view-editor))
+                     (agent-view-context) current)))
     (agent-send (append (list 'job (cons 'task task) (cons 'done-when done-when) (cons 'check check))
                         (agent-environment editor)
                         (list (cons 'editor editor))))))
@@ -597,6 +725,7 @@ was running continues from its saved chat when you ask again."
   (set! agent-process (+ agent-process 1))
   (set! agent-running? #f)
   (set! agent-busy? #f)
+  (agent-detach-view!)
   (message "Agent stopped"))
 
 (define (agent-end-turn! note)
@@ -605,6 +734,8 @@ was running continues from its saved chat when you ask again."
   (when note
     (agent-break! 2)
     (agent-write note))
+  (for-each (lambda (line) (agent-break! 2) (agent-write line)) (reverse agent-job-lines))
+  (set! agent-job-lines '())
   (agent-prompt!))
 
 (define (agent-propose path old new)
@@ -617,6 +748,8 @@ was running continues from its saved chat when you ask again."
     (set! agent-auto-turn #f) (set! agent-auto-awaiting #f))
   (when (memq (car datum) '(new-chat queued)) (agent-manual!))
   (case (car datum)
+    ((history) (apply agent-restore! (cdr datum)))
+    ((job-update) (apply agent-job-update! (cdr datum)))
     ((text)
      (when agent-tool-last?
        (set! agent-tool-last? #f)
@@ -641,6 +774,7 @@ was running continues from its saved chat when you ask again."
      (agent-end-turn! "[stopped]")
      (message "Agent: stopped"))
     ((error)
+     (when agent-view-loading? (agent-detach-view!))
      (set! agent-busy? #f)
      (set-agent-cursor! #f)
      (agent-end-turn! (format "[stopped: ~a]" (cadr datum)))
@@ -673,7 +807,10 @@ was running continues from its saved chat when you ask again."
     ((call)
      ;; The agent calls a command: Hubert checks and runs it (ai-call), and
      ;; may ask you first.
-     (agent-call (cadr datum) (caddr datum) (cadddr datum)))
+     (agent-call (cadr datum) (caddr datum) (cadddr datum)
+                 (let ((extra (cddddr datum)))
+                   (and (= (length extra) 2) (eq? (car extra) 'disk-page)
+                        (integer? (cadr extra)) (cadr extra)))))
     ((confirm)
      (let ((yes (confirm "The agent asks" (caddr datum) "Go on")))
        (agent-send (list 'answer (cadr datum) yes))))
@@ -693,6 +830,7 @@ was running continues from its saved chat when you ask again."
       (agent-manual!)
       (set! agent-process (+ agent-process 1))
       (set! agent-running? #f)
+      (agent-detach-view!)
       (when agent-busy?
         (set! agent-busy? #f)
         (message "Agent: the harness ended (~a)" code)))))
@@ -704,7 +842,7 @@ was running continues from its saved chat when you ask again."
 
 ;; The status line: add agent to set-status-line! to see it. It shows the
 ;; folder's model, the size and cost of its chat, and what the month cost
-;; when there is a limit: "glm-5.1 12k $0.04", "agent? gpt-5.2 48k $0.31
+;; when there is a limit: "glm-5.1 12k $0.04", "agent… gpt-5.2 48k $0.31
 ;; month $12.10/50".
 (define agent-status '())               ; from the harness's (status ...) events
 
@@ -715,16 +853,19 @@ was running continues from its saved chat when you ask again."
 (define (agent-status-text)
   (let ((model (agent-status-ref 'model)))
     (if (not model)
-        (if agent-busy? "agent?" "")
+        (if agent-busy? "agent…" "")
         (let* ((short (let ((i (string-index model #\/)))
                         (if i (substring model (+ i 1) (string-length model)) model)))
                (tokens (or (agent-status-ref 'tokens) 0))
                (cost (agent-status-ref 'cost))
                (limit (agent-status-ref 'limit))
-               (jobs (or (agent-status-ref 'jobs) 0)))
+               (jobs (if (and (option 'agent-pi-session) agent-view-key
+                              (equal? (car agent-view-key) (agent-status-ref 'notebook)))
+                         (length agent-live-jobs)
+                         (or (agent-status-ref 'jobs) 0))))
           (join-strings
            (filter (lambda (s) (not (string=? s "")))
-                   (list (if agent-busy? "agent?" "")
+                   (list (if agent-busy? "agent…" "")
                          (if (agent-status-ref 'private) (string-append short " (private)") short)
                          (if (> tokens 0) (format "~ak" (quotient (+ tokens 500) 1000)) "")
                          (if (and cost (> tokens 0))
@@ -763,7 +904,8 @@ was running continues from its saved chat when you ask again."
 ;;; (q 'job (field 'state "running")). A job is a folder: open it to see
 ;;; its conversation and report, delete it to stop the job.
 
-(define (agent-chats-folder) (string-append (home-directory) "/chats"))
+(define (agent-chats-folder)
+  (or (getenv "AGENT_CHATS") (string-append (home-directory) "/chats")))
 
 (define (agent-private-brief? path)
   ;; A brief in the notebook of a private folder, or one that says so.

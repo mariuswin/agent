@@ -58,8 +58,9 @@ What was decided since [the spec](<../Agent spec one assistant, a brief per fold
 - **The Chat Completions adapter came early** (RedPill, Z.ai). It has no
   attestation check and no labels yet, so real mail stays out until
   step 8.
-- **Long files come a page at a time.** Hubert's `read-file` gives the
-  whole text; the harness hands the model about 2,000 tokens of whole
-  lines and says at the end how to read on (`offset`, `limit`). Done in
-  the harness, so it works with any Hubert, and reads the saved result of
-  another tool the same way.
+- **Long files come a page at a time.** Hubert checks the path and gives
+  priority to unsaved changes. It returns a bounded slice of an open buffer
+  or authorizes Schemer to read the file. Schemer scans disk files in 64 KiB
+  blocks and sends the model about 2,000 tokens of whole lines at a time.
+  Use an offset of -25 for the last 25 lines of a log. Older editors can
+  still return the entire text for Schemer to page.

@@ -10,8 +10,13 @@ A notebook is a folder under `~/chats` that mirrors one of yours:
 | `current.scm` | The chat |
 | `old/` | Archived chats |
 
+Hubert’s chat page belongs to its window. When you reopen the page it
+starts with an empty prompt. Schemer still loads the notebook’s saved
+conversation for the next turn. Run `agent-notebook` from the project
+to find `current.scm` and earlier conversations in `old/`.
+
 A folder uses the notebook of the nearest folder above it (or itself)
-that has a brief, is private, or is a project's top folder (git);
+that has a brief, is private, or is a project's top folder (`.git`, a `.jj` directory, or both);
 everything else uses the home notebook `~/chats`. So a folder that is not
 a project gets a notebook of its own when you write its `brief.org`.
 
@@ -25,8 +30,10 @@ a project gets a notebook of its own when you write its `brief.org`.
   is archived. Its edits must match the text as it is, so yours win; a
   brief over one page (60 lines) is refused.
 - **Chats stay small:** a chat over 60,000 tokens is archived to `old/`
-  and continued with the brief and its last messages; one untouched for
-  three days is archived and a new one starts.
+  and continued with the brief and up to four text excerpts. Each question
+  keeps at most one answer so progress updates cannot crowd it out. Each
+  excerpt is limited to 4,000 characters. After three days of inactivity
+  a fresh chat starts from the brief.
 - **Notes:** `leave-note` writes into another project's `inbox.org`. That
   chat reads new notes with its next message and marks them DONE. A
   private chat leaves no notes outside private folders.

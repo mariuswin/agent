@@ -1,0 +1,86 @@
+"""Named session over Hubert's stdio protocol. No network or desktop."""
+from pathlib import Path
+import os
+import select
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+MODEL = r'''
+(use-modules (agent serve) (agent model))
+(define model
+  ((@@ (agent model) %make-model) "offline" "test/offline"
+   (lambda (request stream)
+     (let* ((messages (caddr request)) (last (car (reverse messages)))
+            (question (assq-ref (cdr last) 'text)))
+       (if (equal? question "read")
+           '(assistant (text . "") (calls ((id . "read1") (name . "read-file")
+                                           (args . "{\"path\":\"log\"}"))))
+           (let ((text (format #f "seen ~a ~a" (length messages)
+                               (or question (assq-ref (cdr last) 'output)))))
+             (stream text)
+             `(assistant (text . ,text))))))))
+(set! (@@ (agent serve) model-named) (lambda (_) model))
+(serve #:pi "work")
+'''
+ASK = '(ask (text . "{}") (editor) (tools ("read-file" "read" ("path"))))'
+
+
+def run(home, restart=False):
+    env = {k: os.environ[k] for k in ("GUILE_LOAD_PATH", "GUILE_LOAD_COMPILED_PATH", "PATH")
+           if k in os.environ}
+    env.update(HOME=home, AGENT_CHATS=home)
+    p = subprocess.Popen(["guile", "--no-auto-compile", "-L", str(ROOT), "-c", MODEL],
+                         cwd=home, env=env, stdin=-1, stdout=-1, bufsize=0)
+
+    def send(msg):
+        p.stdin.write((msg + "\n").encode())
+
+    def wait(tag):
+        end = time.monotonic() + 8
+        data = bytearray()
+        while select.select([p.stdout], [], [], max(0, end-time.monotonic()))[0]:
+            b = p.stdout.read(1)
+            assert b, (tag, data)
+            data.extend(b)
+            if b == b"\n":
+                line = data.decode()
+                assert not line.startswith("(error"), line
+                if line.startswith("(" + tag):
+                    return line
+                data.clear()
+        raise TimeoutError(tag)
+
+    try:
+        if restart:
+            send(ASK.format("continue"))
+            assert 'seen 9 continue' in wait('text')
+            wait("done")
+        else:
+            send(ASK.format("read"))
+            assert 'disk-page' in wait("call")
+            send(ASK.format("redirect"))
+            wait("queued")
+            send('(result 1 ok "hello")')
+            assert 'seen 4 redirect' in wait("text")
+            wait("done")
+            send(ASK.format("read"))
+            wait("call")
+            send("(stop)")
+            wait("stopped")
+            send('(result 2 ok "late")')
+        p.stdin.close()
+        assert p.wait(5) == 0
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+
+
+with tempfile.TemporaryDirectory() as home:
+    run(home)
+    run(home, restart=True)
+    assert not (Path(home) / "current.scm").exists()
+    assert "late" not in (Path(home) / "pi-work.scm").read_text()
+    print("PASS Pi read, steering, stop, late reply, process restart")

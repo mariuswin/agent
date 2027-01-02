@@ -38,6 +38,7 @@
   #:use-module (agent providers)
   #:use-module (agent costs)
   #:use-module (agent context)
+  #:use-module (ice-9 format)
   #:use-module (ice-9 match)
   #:use-module (ice-9 popen)
   #:use-module (ice-9 regex)
@@ -158,7 +159,8 @@
 ;; git.
 (define (environment-file work) (string-append work ".environment"))
 
-(define (save-environment! work vars)
+(define (save-environment! work notebook)
+  (define vars (hash-ref project-environments notebook '()))
   (unless (null? vars)
     (let ((port (open (environment-file work) (logior O_WRONLY O_CREAT O_TRUNC) #o600)))
       (set-port-encoding! port "UTF-8")
@@ -176,16 +178,35 @@
 (define (in-store? path)
   (or (string-prefix? "/gnu/store/" path) (string-prefix? "/nix/store/" path)))
 
-(define (sandbox-path . paths)
-  ;; The folders of PATHS (PATH values), first ones first. A profile is a
-  ;; link into the store; the sandbox has the store, not the link.
+(define (source-tool-dirs)
+  ;; Running from a checkout without a package wrapper. Resolve just the
+  ;; runtime tools, not whole host profiles or arbitrary PATH entries.
+  (let ((dirs (string-split (or (getenv "PATH") "") #\:)))
+    (filter-map
+     (lambda (name)
+       (let* ((file (search-path dirs name))
+              (real (and file (false-if-exception (canonicalize-path file)))))
+         (and real (in-store? real) (dirname real))))
+     '("sh" "timeout" "git" "grep" "make" "guile" "bwrap" "nix"))))
+
+(define (sandbox-path work project-path)
+  ;; Resolve approved profiles before entering bubblewrap. The profile link
+  ;; itself (often under HOME) isn't mounted. Never append the host PATH.
+  (define (visible-dir dir)
+    (and (absolute-file-name? dir)
+         (let ((real (false-if-exception (canonicalize-path dir))))
+           (and real (not (string-index real #\:))
+                (or (in-store? real) (string-prefix? (string-append work "/") real)
+                    (string-prefix? "/usr/" real) (string=? real "/bin")
+                    (string-prefix? "/run/current-system/" real))
+                real))))
   (string-join
    (delete-duplicates
-    (map (lambda (dir)
-           (let ((real (false-if-exception (canonicalize-path dir))))
-             (if (and real (in-store? real)) real dir)))
-         (filter (lambda (d) (string-prefix? "/" d))
-                 (append-map (lambda (p) (string-split p #\:)) paths))))
+    (filter-map visible-dir
+                (append (string-split project-path #\:)
+                        (or (and=> (getenv "AGENT_JOB_PATH") parse-path)
+                            (source-tool-dirs))
+                        '("/usr/bin" "/bin"))))
    ":"))
 
 (define (secret-variable? name)
@@ -205,13 +226,13 @@
            "--ro-bind-try" "/bin" "/bin" "--ro-bind-try" "/usr" "/usr"
            "--proc" "/proc" "--dev" "/dev" "--tmpfs" "/tmp"
            "--bind" work work "--chdir" work)
-     (append-map (lambda (v) (list "--setenv" (car v) (cdr v))) vars)
+     (append-map (lambda (v) (list "--setenv" (car v) (cdr v))) (alist-delete "PATH" vars))
      (append-map (lambda (n) (list "--unsetenv" n))
                  (delete-duplicates (filter secret-variable? names)))
-     (list "--setenv" "PATH" (sandbox-path (or (assoc-ref vars "PATH") "") (or (getenv "PATH") ""))
+     (list "--setenv" "PATH" (sandbox-path work (or (assoc-ref vars "PATH") ""))
            "--setenv" "HOME" "/tmp")
      (append-map (lambda (n) (list "--setenv" n "/tmp")) '("TMPDIR" "TMP" "TEMP" "TEMPDIR"))
-     (list "timeout" "600" "sh" "-c" command))))
+     (list "timeout" "--kill-after=5" "600" "sh" "-c" command))))
 
 (define (run-in-sandbox work command)
   "Run COMMAND in WORK's sandbox: its output, and its exit status."
@@ -336,29 +357,49 @@ from (its baseline)."
     (git work "commit" "-q" "--no-verify" "--allow-empty" "-m" "The state the job started from")
     (string-trim-both (git work "rev-parse" "HEAD"))))
 
-(define* (start-job! notebook task #:key (done-when "") (check "") (budget (job-budget)))
+(define (check-job-limit!)
+  (when (>= (length (running-jobs)) (max-jobs))
+    (tool-error "~a jobs are running, the most at once; wait for one to finish." (max-jobs))))
+
+;; A second client can finish its copy while we prepare ours. Serialize
+;; only the final count and publication, never the copy or worker.
+(define (publish-job! dir text)
+  (mkdir-p (chats-folder))
+  (let ((port (open (chats-folder) (logior O_RDONLY O_DIRECTORY O_CLOEXEC))))
+    (dynamic-wind
+      (const #t)
+      (lambda ()
+        (unless (try-file-lock port LOCK_EX 200)
+          (tool-error "Another session is still registering a job."))
+        (check-job-limit!)
+        (write-text! (job-file dir) text))
+      (lambda () (close-port port)))))
+
+(define* (start-job! notebook task #:key (done-when "") (check "") (budget (job-budget))
+                     owner (register! (const #t)))
   "Start a job on TASK for NOTEBOOK's project; returns its folder. CHECK is
 a command the harness runs in the copy when the job is done, or empty."
   (when (in-job?) (tool-error "A job cannot start another job."))
   (when (string-index (string-trim-both check) #\newline)
     (tool-error "The check must be one line."))
-  (when (>= (length (running-jobs)) (max-jobs))
-    (tool-error "~a jobs are running, the most at once; wait for one to finish." (max-jobs)))
+  (check-job-limit!)
   (let* ((folder (notebook-project notebook))
-         (id (string-append (strftime "%Y%m%d-%H%M%S" (localtime (current-time))) "-" (slug task)))
+         (id (string-append (strftime "%Y%m%d-%H%M%S" (localtime (current-time))) "-" (slug task)
+                            (format #f "-~a-~a" (getpid) (get-internal-real-time))))
          (dir (string-append notebook "/jobs/" id))
          (work (work-folder id))
-         (base (catch #t
-                 (lambda () (make-copy! folder work))
-                 (lambda (key . args)
-                   ;; No half copy stays behind.
-                   (false-if-exception (run "rm" "-rf" work))
-                   (apply throw key args)))))
-    (save-environment! work (hash-ref project-environments notebook '()))
-    (write-text! (job-file dir)
+         (base #f))
+    (when (or (file-exists? work) (file-exists? dir))
+      (tool-error "A job already owns this path: ~a" id))
+    (catch #t
+      (lambda ()
+        (set! base (make-copy! folder work))
+        (save-environment! work notebook)
+        (publish-job! dir
                  (string-append
                   "#+TITLE: " (car (string-split (string-trim-both task) #\newline)) "\n"
                   "#+STATE: running\n"
+                  (if owner (string-append "#+PI_SESSION: " owner "\n") "")
                   "#+FOLDER: " folder "\n"
                   "#+WORK: " work "\n"
                   "#+BASE: " base "\n"
@@ -367,19 +408,25 @@ a command the harness runs in the copy when the job is done, or empty."
                   ;; Always there: a line "Check: ..." of the task is not it.
                   "#+CHECK: " (string-trim-both check) "\n"
                   "* Task\n" (string-trim-both task) "\n"
-                  "* Done when\n" (if (string-null? (string-trim-both done-when)) "The task is done." done-when) "\n"))
-    (spawn-job! dir)
-    (job-started-hook dir)
+                  "* Done when\n" (if (string-null? (string-trim-both done-when)) "The task is done." done-when) "\n")))
+      (lambda (key . args)
+        ;; Only this attempt's unpublished copy is disposable.
+        (false-if-exception (run "rm" "-rf" work (environment-file work)))
+        (apply throw key args)))
+    (register! dir)
+    (spawn-job! dir owner)
+    (unless owner (job-started-hook dir))
     dir))
 
 ;; Called with a job's folder when it started (the harness watches it).
 (define job-started-hook (lambda (dir) #t))
 (define (set-job-started-hook! proc) (set! job-started-hook proc))
 
-(define (spawn-job! dir)
+(define* (spawn-job! dir #:optional detached?)
   ;; Its own process, so it goes on when the harness restarts.
   (let* ((port (open-pipe* OPEN_READ "sh" "-c"
-                           "\"$0\" --no-auto-compile -e main -s \"$1\" --job \"$2\" </dev/null >\"$2/log\" 2>&1 & echo $!"
+                           (string-append (if detached? "SCHEMER_DETACH=1 " "")
+                             "\"$0\" --no-auto-compile -e main -s \"$1\" --job \"$2\" </dev/null >\"$2/log\" 2>&1 & echo $!")
                            (readlink "/proc/self/exe")
                            (or (agent-script) (error "agent-script is not set"))
                            dir))
@@ -416,7 +463,7 @@ a command the harness runs in the copy when the job is done, or empty."
 
 (define (define-job-tools!)
   (define-tool "read-file"
-    "Read a text file of the copy you work on. PATH is relative to it (or absolute inside it). OFFSET (first line, from 1) and LIMIT (number of lines) read part of a long file; a page that is not the whole file ends with a line that says how to read on."
+    "Read a text file of the copy you work on. PATH is relative to it (or absolute inside it). OFFSET (first line from 1, or -N for the last N lines) and LIMIT (number of lines) read part of a long file; a page that is not the whole file ends with a line that says how to read on."
     '((type . "object")
       (properties . ((path . ((type . "string"))) (offset . ((type . "integer"))) (limit . ((type . "integer")))))
       (required . #("path")))
@@ -424,7 +471,7 @@ a command the harness runs in the copy when the job is done, or empty."
       (let* ((path (or (job-tool-args args "path") (tool-error "path is missing")))
              (p (or (saved-result path) (work-path path))))
         (unless (file-exists? p) (tool-error "~a does not exist." p))
-        (page-text (read-text p) (integer-argument args "offset") (integer-argument args "limit")))))
+        (page-file p (integer-argument args "offset") (integer-argument args "limit")))))
   (define-tool "edit-file"
     "Change a file of the copy: OLD must occur exactly once and is replaced with NEW. An empty OLD writes a new file."
     '((type . "object")
@@ -662,6 +709,8 @@ state; the copy goes."
                                    ((string-null? diff) "None.\n")
                                    (else (string-append "[[file:diff.patch]]\n" stat)))))
       (when check (set-job-keyword! dir "CHECKED" (check-result checks)))
+      (when (pair? checks)
+        (set-job-keyword! dir "CHECK_EXIT" (format #f "~a" (cadr (last checks)))))
       (set-job-keyword! dir "ENDED" (org-time))
       ;; Last: who waits for the job reads the rest once this is there.
       (set-job-keyword! dir "STATE" state))
@@ -669,6 +718,20 @@ state; the copy goes."
     (when (and work (or made (not (file-exists? (job-file dir)))))
       (false-if-exception (run "rm" "-rf" work (environment-file work))))
     (commit-chats! (string-append "job " (basename dir) ": " state))))
+
+;; A crashed job can leave a multi-megabyte log or a single unbroken
+;; diagnostic. Read only the suffix, allowing four UTF-8 bytes per character.
+(define (job-log-tail file)
+  (or (false-if-exception
+       (and (eq? 'regular (stat:type (stat file)))
+            (call-with-input-file file
+              (lambda (port)
+                (set-port-conversion-strategy! port 'substitute)
+                (seek port (max 0 (- (stat:size (stat port)) 4096)) SEEK_SET)
+                (let ((text (get-string-n port 4096)))
+                  (and (string? text) (last-part (string-trim-both text) 1000))))
+              #:encoding "UTF-8")))
+      ""))
 
 (define (settle-dead-job! dir)
   "Job DIR died (a crash, the machine went off): it failed, and what it
@@ -679,12 +742,12 @@ had changed until then is its diff. It does not start again by itself."
     (let* ((said (find (lambda (m) (and (eq? (car m) 'assistant)
                                         (let ((t (assq-ref (cdr m) 'text))) (and t (not (string-null? t))))))
                        (reverse (load-messages (string-append dir "/chat.scm")))))
-           (log (string-trim-both (read-text (string-append dir "/log")))))
+           (log (job-log-tail (string-append dir "/log"))))
       (finish-job! dir (job-ref dir "WORK") (job-ref dir "BASE") "failed"
                    (string-append
                     "The job's process ended before it was done. What it had changed until then is in the diff."
                     (if said (string-append "\n\nThe last it said:\n" (assq-ref (cdr said) 'text)) "")
-                    (if (string-null? log) "" (string-append "\n\nThe end of its log:\n" (example (last-part log 1000)))))))))
+                    (if (string-null? log) "" (string-append "\n\nThe end of its log:\n" (example log))))))))
 
 (define (job-ref* dir key)
   (or (false-if-exception (job-ref dir key)) "/"))

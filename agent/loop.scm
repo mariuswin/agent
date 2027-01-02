@@ -87,19 +87,32 @@ only tool. Returns #t when it ran."
          #t)))
 
 (define (carry-over messages n)
-  ;; The last N user and assistant messages with text, without their calls.
-  (let ((texts (filter-map
-                (lambda (m)
-                  (case (message-role m)
-                    ((user) m)
-                    ((assistant)
-                     (let ((t (message-ref m 'text)))
-                       (and t (not (string-null? t)) (make-message 'assistant `((text . ,t))))))
-                    (else #f)))
-                messages)))
-    (let ((tail (take-right texts (min n (length texts)))))
-      ;; Start with a question.
-      (drop-while (lambda (m) (not (eq? (message-role m) 'user))) tail))))
+  ;; Count at most one answer per question, not every progress report.
+  ;; Copy text only: no editor context, calls, provider state or old usage.
+  (define (excerpt role text)
+    (make-message role `((text . ,(if (> (string-length text) 4000)
+                                     (string-append (substring text 0 3999) "…")
+                                     text)))))
+  (let loop ((ms (reverse messages)) (left n) (answer #f) (tail '()))
+    (if (or (zero? left) (null? ms)) tail
+        (let* ((m (car ms)) (text (message-ref m 'text)))
+          (case (message-role m)
+            ((user)
+             (loop (cdr ms) (- left (if answer 2 1)) #f
+                   (cons (excerpt 'user text) (if answer (cons answer tail) tail))))
+            ((assistant)
+             (loop (cdr ms) left
+                   (or answer (and (> left 1) text (not (string-null? text))
+                                   (not (pair? (message-ref m 'calls)))
+                                   (excerpt 'assistant text)))
+                   tail))
+            (else (loop (cdr ms) left answer tail)))))))
+
+;; Two rapid new-chat commands can land in the same second.
+(define (archive-path stem)
+  (let loop ((n 0))
+    (let ((file (string-append stem (if (zero? n) "" (format #f "-~a" n)) ".scm")))
+      (if (file-exists? file) (loop (1+ n)) file))))
 
 (define* (archive-chat! chat #:key (keep 0) (reason "This chat is archived now")
                         (on-retry (const #t)))
@@ -108,8 +121,8 @@ and return a new chat that starts from the brief and the last KEEP
 messages."
   (let* ((messages (chat-messages chat))
          (_ (false-if-exception (update-brief! chat reason #:on-retry on-retry)))
-         (old (string-append (chat-notebook chat) "/old/"
-                             (strftime "%Y-%m-%d-%H%M%S" (localtime (current-time))) ".scm")))
+         (old (archive-path (string-append (chat-notebook chat) "/old/"
+                                           (strftime "%Y-%m-%d-%H%M%S" (localtime (current-time)))))))
     (mkdir-p (dirname old))
     (when (file-exists? (chat-file chat))
       (rename-file (chat-file chat) old))

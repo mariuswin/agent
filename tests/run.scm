@@ -79,6 +79,29 @@
 
 (test-begin "agent")
 
+(test-group "the final check's PATH"
+  (let* ((work (string-append tmp "/check-copy"))
+         (notebook (string-append tmp "/check-notebook"))
+         (bin (string-append work "/tools"))
+         (make (write-file "check-copy/tools/make"
+                           "#!/bin/sh\nprintf '%s\\n' \"$PATH\" \"$0 $*\"\nexit 17\n"))
+         (profile (string-append tmp "/approved-profile")))
+    (chmod make #o755)
+    (symlink bin profile)
+    (test-equal 0 (system* "git" "-C" work "init" "-q"))
+    (test-equal 0 (system* "git" "-C" work "add" "tools/make"))
+    (set-project-environment! notebook (list (string-append "PATH=:relative:" profile)))
+    ((@@ (agent jobs) save-environment!) work notebook)
+    (set-project-environment! notebook '()) ; the job uses its snapshot
+    (let* ((result ((@@ (agent jobs) run-check!) notebook work "make check" 1))
+           (lines (string-split (car result) #\newline))
+           (dirs (string-split (car lines) #\:)))
+      (test-equal "the fixture's failure reaches the report" 17 (cadr result))
+      (test-assert "the check executed the approved make" (member (string-append make " check") lines))
+      (test-equal "the approved profile comes first" bin (car dirs))
+      (test-assert "no host-only, empty or relative PATH entries"
+        (and (not (member fake-bin dirs)) (every absolute-file-name? dirs))))))
+
 (test-group "reasoning effort"
   (let ((nb (string-append tmp "/effort")))
     (define (request)
@@ -104,7 +127,7 @@
 
 (test-group "store"
   (let ((file (fresh-chat-file))
-        (m (make-message 'user '((text . "line one\nline \"two\" ?n?code")))))
+        (m (make-message 'user '((text . "line one\nline \"two\" ünïcode")))))
     (append-message! file m)
     (append-message! file (make-message 'tool '((id . "c") (output . "x"))))
     (test-equal "messages round-trip" (list m (make-message 'tool '((id . "c") (output . "x"))))
@@ -191,6 +214,29 @@ page's last line."
   (symlink (string-append (getenv "HOME") "/pass/bank") (string-append tmp "/link"))
   (test-equal "~/pass is blocked through a symlink"
     'error (car (call-tool "read_file" (scm->json-string `((path . ,(string-append tmp "/link"))))))))
+
+(test-group "bounded disk pages"
+  (let* ((body (long-text 5000))
+         (file (write-file "large.log" body)))
+    (test-equal "cross a block without losing a line"
+      (string-split (string-trim-right body) #\newline)
+      (read-on (lambda (offset) (page-file file offset #f))))
+    (test-equal "last lines without scanning from the start"
+      "line 4999 of a long file\nline 5000 of a long file" (page-file file -2 #f))
+    (test-error "past EOF" #t (page-file file 5001 1))
+    (test-error "refuse devices" #t (page-file "/dev/zero" 1 1)))
+  (let ((file (write-file "wide.log" (string-append (make-string 70000 #\λ) "\nα\nβ"))))
+    (test-equal "UTF-8, no final newline" "α\nβ" (page-file file -2 #f))
+    (test-equal "skip a very long line" "α\nβ\n[lines 2-3 of 3]" (page-file file 2 2))
+    (test-assert "bound even a single line" (< (string-length (page-file file 1 1)) 8000))))
+
+(test-group "rollover after progress messages"
+  (let* ((question '(user (text . "What happened?") (context . "selection")))
+         (answer '(assistant (text . "Done.") (usage . 42)))
+         (messages (append (list question) (make-list 7 '(assistant (text . "Working"))) (list answer))))
+    (test-equal "preserve the question and final answer, text only"
+      '((user (text . "What happened?")) (assistant (text . "Done.")))
+      ((@@ (agent loop) carry-over) messages 4))))
 
 ;;; The loop against a mock server
 
@@ -450,7 +496,10 @@ page's last line."
     (with-mock (list (call-reply "eval-scheme" '((code . "(map title (q 'note \"picker\"))")))
                      (text-reply "Your note: Moving the picker."))
       (lambda (url requests)
+        ;; Keep the previous serve test's tool results out of this chat.
         (let ((port (open-pipe* OPEN_BOTH "env" "OPENAI_API_KEY=test-key"
+                                (string-append "AGENT_CHATS=" tmp "/hubert-chats")
+                                "AGENT_EFFORT=high"
                                 (string-append "AGENT_BASE_URL=" url)
                                 "guile" "--no-auto-compile" "-L" (getcwd)
                                 "-e" "main" "-s" "bin/agent" "--serve")))
@@ -475,6 +524,10 @@ page's last line."
                 ((done error) (test-equal "the turn ends" '(done) e))
                 (else (loop (cons e events))))))
           (let ((first-request (first (requests))))
+            (test-equal "effort reaches the model before and after the tool call"
+              '("high" "high")
+              (map (lambda (request) (assoc-ref (assoc-ref request "reasoning") "effort"))
+                   (requests)))
             (test-equal "Hubert's tools are offered, in order, then the notebook's"
               '("eval-scheme" "read-file" "edit-notebook" "leave-note" "start-job")
               (map (lambda (t) (assoc-ref t "name")) (vector->list (assoc-ref first-request "tools"))))
@@ -580,6 +633,28 @@ page's last line."
 (mkdir-p (home-path "code/alpha/src"))
 (mkdir-p (home-path "papers/thesis/figures"))
 (mkdir-p (home-path "health/2026"))
+
+(test-group "project markers"
+  ;; No jj executable or repository history needed.
+  (mkdir-p (home-path "plain/.jj"))
+  (git-repo! (home-path "both"))
+  (mkdir-p (home-path "both/.jj"))
+  (write-file "home/linked/.git" "gitdir: elsewhere\n")
+  (write-file "home/ordinary/.jj" "not a workspace\n")
+  (define (check-project name kind)
+    (let* ((root (home-path name))
+           (src (string-append root "/src")))
+      (mkdir-p src)
+      (test-equal (string-append name ": kind") kind (project-kind root))
+      (test-equal (string-append name ": notebook from child")
+        (if kind (mirror root) chats) (notebook-folder src))
+      (test-equal (string-append name ": import from child")
+        (mirror (if kind root src)) (import-notebook src))))
+  (check-project "plain" 'jj)
+  (check-project "both" 'colocated)
+  (check-project "code/alpha" 'git)
+  (check-project "linked" 'git)
+  (check-project "ordinary" #f))
 
 (test-group "which notebook"
   (test-equal "a project's notebook" (chats-path "code/alpha")
@@ -771,15 +846,20 @@ page's last line."
           (test-equal "not as a message" 1 (length (input-items (first (requests))))))))))
 
 (test-group "archiving a long chat"
-  (parameterize ((retry-delays '(0 0 0))
-                 (chat-max-tokens 50))
+  (parameterize ((retry-delays '(0 0 0)))
     (let ((file (chats-path "code/beta/current.scm")))
       (append-message! file (make-message 'brief '((text . "Old brief."))))
+      (append-message! file (make-message 'user '((text . "Older question"))))
+      (append-message! file (make-message 'user '((text . "What failed?") (context . "Private selection"))))
+      (append-message! file (make-message 'assistant `((text . ,(make-string 20000 #\x)))))
       (append-message! file (make-message 'user '((text . "Fix the tests."))))
       (append-message! file (make-message 'assistant
                                           '((text . "") (calls ((id . "r1") (name . "read_file") (args . "{}"))))))
       (append-message! file (make-message 'tool '((id . "r1") (name . "read_file") (output . "x"))))
-      (append-message! file (make-message 'assistant '((text . "Fixed.") (usage (input . 100) (output . 10)))))
+      (do ((i 0 (+ i 1))) ((= i 6))
+        (append-message! file (make-message 'assistant '((text . "Working...")))))
+      (append-message! file (make-message 'assistant '((text . "Fixed.") (openai . "[]")
+                                                       (usage (input . 60000) (output . 1)))))
       (with-mock (list (call-reply "edit-notebook"
                                    '((file . "brief.org") (old . "A library for alpha.")
                                      (new . "A library for alpha; its tests pass.")))
@@ -793,8 +873,12 @@ page's last line."
             (test-assert "the old chat is in old/"
               (= 1 (length (filter (lambda (f) (string-suffix? ".scm" f))
                                    (or (scandir (chats-path "code/beta/old")) '())))))
-            (test-equal "the new one: the new brief and the last messages" '(brief user assistant)
-              (roles chat))
+            (let ((tail (cdr (load-messages file))))
+              (test-equal "progress does not displace questions; only text survives"
+                '((user (text . "What failed?")) (user (text . "Fix the tests.")) (assistant (text . "Fixed.")))
+                (list (first tail) (third tail) (fourth tail)))
+              (test-equal "bounded handoff" '(brief user assistant user assistant) (roles chat))
+              (test-assert "long answers clipped" (<= (string-length (message-ref (second tail) 'text)) 4000)))
             (test-assert "with the brief as it is now"
               (string-contains (message-ref (car (chat-messages chat)) 'text) "its tests pass"))))))))
 
@@ -808,7 +892,7 @@ page's last line."
     (append-message! file (make-message 'user '((text . "Remember the word pineapple."))))
     (append-message! file (make-message 'assistant '((text . "") (calls ((id . "r1") (name . "read_file") (args . "{}"))))))
     (append-message! file (make-message 'tool '((id . "r1") (name . "read_file") (output . "x"))))
-    (append-message! file (make-message 'assistant '((text . "Yes."))))
+    (append-message! file (make-message 'assistant '((text . "Yes.") (usage (input . 60001)))))
     (with-mock (list (call-reply "edit-notebook" '((file . "brief.org") (old . "Begun.") (new . "The word is known.")))
                      (text-reply "Updated.")
                      (text-reply "Hello."))
@@ -834,9 +918,12 @@ page's last line."
           (close-port port))))))
 
 (test-group "history"
-  (commit-chats! "test: first")
+  ;; The preceding server may already have committed every notebook.
+  ;; Give this test a change of its own and check its specific history.
+  (write-text! (chats-path "history-test.org") "A change to record.\n")
+  (test-assert "commits a fresh change" (commit-chats! "test: first"))
   (test-assert "~/chats is a git repository" (file-exists? (chats-path ".git")))
-  (let* ((port (open-pipe* OPEN_READ "git" "-C" chats "log" "--oneline"))
+  (let* ((port (open-pipe* OPEN_READ "git" "-C" chats "log" "--oneline" "--" "history-test.org"))
          (log (get-string-all port)))
     (close-pipe port)
     (test-assert "with a commit" (string-contains log "test: first"))))
@@ -991,7 +1078,7 @@ its folder and the requests."
          (pwned (home-path "pwned")))
     (mkdir-p project)
     (sh project "git init -q -b main . && echo one > a.txt && echo gone > deleted.txt && echo kept > built.o
-                 echo '*.o' > .gitignore && mkdir -p sub && echo deep > 'sub/b ?.txt' && ln -s a.txt link
+                 echo '*.o' > .gitignore && mkdir -p sub && echo deep > 'sub/b ü.txt' && ln -s a.txt link
                  git add -f . && git commit -q -m first
                  git checkout -q -b secret-branch && git commit -q --allow-empty -m on-another-branch && git checkout -q main
                  git remote add origin https://user:token-in-config@example.org/x.git
@@ -1002,12 +1089,12 @@ its folder and the requests."
       (let-values (((dir requests)
                     (run-test-job
                      notebook
-                     (list (call-reply "shell" '((command . "git status --short; echo \"[status $?]\"; ls -A; cat a.txt 'sub/b ?.txt' link")) #:id "s1")
+                     (list (call-reply "shell" '((command . "git status --short; echo \"[status $?]\"; ls -A; cat a.txt 'sub/b ü.txt' link")) #:id "s1")
                            (call-reply "shell" '((command . "git log --format=%s --all; cat .git/config; ls .git; git remote")) #:id "s2")
                            (call-reply "shell" '((command . "env | grep -e FROM_PROJECT -e _TOKEN -e _KEY -e test-key")) #:id "s3")
                            (call-reply "shell" `((command . ,(string-append
                                                               "git config core.fsmonitor 'touch " pwned "; false'; git config diff.external 'touch " pwned
-                                                              "'; echo three >> a.txt; echo changed > built.o; echo log > local.log; git commit -qam mine; echo b > 'ne?.txt'; touch .git/index.lock")))
+                                                              "'; echo three >> a.txt; echo changed > built.o; echo log > local.log; git commit -qam mine; echo b > 'neü.txt'; touch .git/index.lock")))
                                        #:id "s4")
                            (text-reply "Done.")))))
         (define (output n) (assoc-ref (last (outputs (list-ref requests n))) "output"))
@@ -1028,7 +1115,7 @@ its folder and the requests."
         (test-assert "keys are not"
           (not (or (string-contains (output 3) "test-key") (string-contains (output 3) "hidden-token"))))
         (test-equal "the diff has what it changed, committed or not"
-          '("a.txt" "built.o" "ne?.txt")
+          '("a.txt" "built.o" "neü.txt")
           (sort (map car (parse-diff (read-text (string-append dir "/diff.patch")))) string<?))
         (test-assert "a program it wrote into its .git/config does not run out here" (not (file-exists? pwned)))
         (test-assert "its copy is gone" (not (file-exists? (job-ref* dir "WORK"))))
@@ -1173,14 +1260,14 @@ its folder and the requests."
                              (string-contains a ":")))
              command))
     ;; A profile is a link into the store: ~/.guix-profile, /etc/profiles.
-    (let* ((tool (search-path (string-split (getenv "PATH") #\:) "guile"))
+    (let* ((tool (search-path (parse-path (getenv "PATH")) "guile"))
            (real (dirname (canonicalize-path tool)))
-           (old (getenv "PATH")))
-      (symlink (dirname real) (home-path ".guix-profile"))
-      (setenv "PATH" (string-append (home-path ".guix-profile/bin") ":" old))
-      (test-assert "a profile's programs are found in the store"
-        (string-prefix? (string-append real ":") (cadr (member "PATH" (sandbox-command work "true")))))
-      (setenv "PATH" old))))
+           (profile (home-path ".guix-profile")))
+      (symlink (dirname real) profile)
+      (set-project-environment! work (list (string-append "PATH=" profile "/bin")))
+      ((@@ (agent jobs) save-environment!) work work)
+      (test-equal "a profile's programs are found in the store" real
+        (car (parse-path (cadr (member "PATH" (sandbox-command work "true")))))))))
 
 (test-group "a background job"
   (let* ((project (home-path "code/zeta"))

@@ -16,9 +16,9 @@
   #:export (make-message message-role message-ref
             home-folder chats-folder expand-home under?
             private-folders private-folder?
-            project-folder notebook-folder notebook-project mirror
+            project-kind project-folder notebook-folder notebook-project mirror
             load-messages append-message!
-            mkdir-p save-result))
+            mkdir-p save-result try-file-lock))
 
 (define (make-message role fields) (cons role fields))
 (define (message-role message) (car message))
@@ -72,10 +72,20 @@
 
 (define (notebook-file? dir name) (file-exists? (string-append dir "/" name)))
 
+(define (project-kind dir)
+  "Project markers at DIR, not a choice of job backend. Never run jj
+for discovery: even a query can snapshot the working copy."
+  (let ((git? (file-exists? (string-append dir "/.git"))) ; includes worktree files
+        (jj? (false-if-exception (file-is-directory? (string-append dir "/.jj")))))
+    (cond ((and jj? git?) 'colocated)
+          (jj? 'jj)
+          (git? 'git)
+          (else #f))))
+
 (define (project-folder folder)
   "The folder whose notebook FOLDER uses: the nearest folder above it (or
 itself) that has a notebook with a brief, is a private folder, or is a
-project's top folder (a git repository); otherwise the home folder."
+project root (Git or jj); otherwise the home folder."
   (let ((home (home-folder))
         (start (or (false-if-exception (canonicalize-path folder)) folder)))
     (let loop ((dir start))
@@ -83,7 +93,7 @@ project's top folder (a git repository); otherwise the home folder."
             ((string=? dir "/") home)
             ((notebook-file? (mirror dir) "brief.org") dir)
             ((private-root? dir) dir)
-            ((file-exists? (string-append dir "/.git")) dir)
+            ((project-kind dir) dir)
             (else (loop (dirname dir)))))))
 
 (define (notebook-folder folder)
@@ -112,7 +122,22 @@ folder inside ~/chats belongs to the notebook it is in."
 (define (mkdir-p dir)
   (unless (or (string-null? dir) (file-exists? dir))
     (mkdir-p (dirname dir))
-    (mkdir dir)))
+    (catch 'system-error
+      (lambda () (mkdir dir))
+      (lambda (key . args)
+        ;; Two clients can initialize the same notebook together.
+        (unless (and (= EEXIST (system-error-errno (cons key args)))
+                     (file-is-directory? dir))
+          (apply throw key args))))))
+
+(define* (try-file-lock port mode #:optional (retries 0))
+  "Try MODE on PORT, waiting at most RETRIES intervals of 10 ms."
+  (let loop ((left retries))
+    (or (catch 'system-error
+          (lambda () (flock port (logior mode LOCK_NB)) #t)
+          (lambda (key . args)
+            (if (= EAGAIN (system-error-errno (cons key args))) #f (apply throw key args))))
+        (and (positive? left) (begin (usleep 10000) (loop (1- left)))))))
 
 (define (load-messages file)
   "The messages in chat FILE, oldest first. A last line cut off by a crash
@@ -133,12 +158,16 @@ is ignored."
 (define (append-message! file message)
   "Append MESSAGE to chat FILE and sync it to disk."
   (mkdir-p (dirname file))
-  (let ((port (open-file file "a" #:encoding "UTF-8")))
-    (write message port)
-    (newline port)
-    (force-output port)
-    (fsync port)
-    (close-port port)))
+  (let ((port (open file (logior O_WRONLY O_CREAT O_APPEND O_CLOEXEC) #o600)))
+    (dynamic-wind
+      (const #t)
+      (lambda ()
+        (set-port-encoding! port "UTF-8")
+        (write message port)
+        (newline port)
+        (force-output port)
+        (fsync port))
+      (lambda () (close-port port)))))
 
 (define (save-result folder name text)
   "Save TEXT as FOLDER/results/NAME.txt and return its path."

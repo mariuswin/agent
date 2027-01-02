@@ -21,6 +21,14 @@ check (or none).
   only after you allowed it. In a flake project `nix develop -c` works too,
   if its tools are in the store already. `guix shell` does not: the sandbox
   does not reach the Guix daemon.
+- **The shell and final check use the same `PATH`.** The job saves the
+  approved environment at start. Profile links are resolved before entering
+  the sandbox; project tools precede the packaged tools. The Nix wrapper and
+  development shell set `AGENT_JOB_PATH` to the latter, including GNU Make.
+  Other packagers should set it to the bin directories of their runtime
+  inputs (see `jobTools` in `flake.nix`), not the user's `PATH`. Without a
+  wrapper, Schemer looks for individual runtime tools in the stores. It
+  cannot supply Make if neither the project nor the runtime provides it.
 - **The harness checks it,** if you give it a check: a command of one line
   such as `make check`. When the model says it is done, the harness runs
   the check in the copy (same sandbox, ten minutes at most). If it fails, the

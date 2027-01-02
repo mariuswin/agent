@@ -16,6 +16,7 @@
 (define (add-hook! name f) (hashq-set! hooks name (cons f (hashq-ref hooks name '()))))
 (define (run-hook name . args) (for-each (lambda (f) (apply f args)) (hashq-ref hooks name '())))
 (define-syntax-rule (define-option name default doc rest ...) (define name default))
+(define option (const #f)) ; no opt-in Pi session in this fixture
 (define-syntax-rule (define-command (name params ...) doc body ...)
   (define (name params ...) body ...))
 (define *status-segments* #f)

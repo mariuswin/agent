@@ -176,10 +176,10 @@ or #f."
 
 ;;; Which notebook
 
-(define (git-top dir home)
+(define (project-top dir home)
   (let loop ((d dir))
     (cond ((or (string=? d home) (string=? d "/")) #f)
-          ((file-exists? (string-append d "/.git")) d)
+          ((project-kind d) d)
           (else (loop (dirname d))))))
 
 (define (import-notebook cwd)
@@ -187,7 +187,7 @@ or #f."
 notebook of the folder's own when it is not in a project."
   (let ((home (home-folder))
         (dir (or (false-if-exception (canonicalize-path cwd)) cwd)))
-    (mirror (or (git-top dir home) dir))))
+    (mirror (or (project-top dir home) dir))))
 
 ;;; Writing
 

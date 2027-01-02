@@ -82,13 +82,13 @@
 (define (messages-cost messages)
   "The dollars the assistant MESSAGES cost, as far as the price is known."
   (fold (lambda (m sum)
-          (let ((c (and (eq? (car m) 'assistant) (assq-ref (cdr m) 'cost))))
+          (let ((c (and (memq (car m) '(assistant compaction)) (assq-ref (cdr m) 'cost))))
             (if (number? c) (+ sum c) sum)))
         0 messages))
 
 (define (messages-cost-known? messages)
   "Whether every reply in MESSAGES has a known cost."
-  (every (lambda (m) (or (not (eq? (car m) 'assistant))
+  (every (lambda (m) (or (not (memq (car m) '(assistant compaction)))
                          (not (assq-ref (cdr m) 'usage))
                          (number? (assq-ref (cdr m) 'cost))))
          messages))
