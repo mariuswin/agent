@@ -22,7 +22,7 @@ MODEL = r'''
              (stream text)
              `(assistant (text . ,text))))))))
 (set! (@@ (agent serve) model-named) (lambda (_) model))
-(serve #:pi "work")
+(serve #:session "work")
 '''
 ASK = '(ask (text . "{}") (editor) (tools ("read-file" "read" ("path"))))'
 
@@ -82,5 +82,8 @@ with tempfile.TemporaryDirectory() as home:
     run(home)
     run(home, restart=True)
     assert not (Path(home) / "current.scm").exists()
-    assert "late" not in (Path(home) / "pi-work.scm").read_text()
-    print("PASS Pi read, steering, stop, late reply, process restart")
+    assert "late" not in (Path(home) / "session-work.scm").read_text()
+    # No host Git configuration or identity. The session still gets a backup.
+    backup = subprocess.check_output(["git", "-C", home, "show", "HEAD:session-work.scm"])
+    assert backup == (Path(home) / "session-work.scm").read_bytes()
+    print("PASS Schemer read, steering, stop, late reply, restart and local backup")

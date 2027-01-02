@@ -22,6 +22,7 @@
   #:use-module (ice-9 regex)
   #:use-module (ice-9 rdelim)
   #:use-module (ice-9 ftw)
+  #:use-module (ice-9 threads)
   #:use-module (ice-9 textual-ports)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-11)
@@ -473,15 +474,27 @@ call other than edit-notebook on brief.org since the last such edit."
           (apply system* "sh" "-c" "cd \"$1\" && shift && exec git \"$@\" >/dev/null 2>&1"
                  "sh" dir args))))
 
+(define backup-lock (make-mutex))
+
 (define (commit-chats! message)
-  "Commit everything changed under ~/chats with MESSAGE (made a git
-repository the first time). Failures are ignored: the files are what counts."
-  (let ((dir (chats-folder)))
-    (when (file-exists? dir)
-      (unless (file-exists? (string-append dir "/.git"))
-        (quiet-git dir "init" "-q")
-        (unless (file-exists? (string-append dir "/.gitignore"))
-          (write-text! (string-append dir "/.gitignore")
-                       "# Large tool results; the chats say where they were.\nresults/\n*.tmp\n")))
-      (and (quiet-git dir "add" "-A")
-           (quiet-git dir "commit" "-q" "--no-verify" "-m" message)))))
+  "Make a local snapshot without requiring a global Git identity."
+  (with-mutex backup-lock
+    (let ((dir (chats-folder)))
+      (when (file-exists? dir)
+        (unless (file-exists? (string-append dir "/.git"))
+          (quiet-git dir "init" "-q")
+          (unless (file-exists? (string-append dir "/.gitignore"))
+            (write-text! (string-append dir "/.gitignore")
+                         "# Large tool results and transient state.\nresults/\n*.tmp\n.schemer-queue/\n")))
+        ;; Never add a notebook to an enclosing repository on init failure.
+        (and (file-exists? (string-append dir "/.git"))
+             (quiet-git dir "add" "-A")
+             (or (quiet-git dir "diff" "--cached" "--quiet" "--exit-code")
+                 (apply quiet-git dir
+                        (append
+                         (if (and (quiet-git dir "var" "GIT_AUTHOR_IDENT")
+                                  (quiet-git dir "var" "GIT_COMMITTER_IDENT"))
+                             '()
+                             '("-c" "user.name=Schemer" "-c" "user.email=schemer@localhost"))
+                         (list "-c" "commit.gpgSign=false" "-c" "core.hooksPath=/dev/null"
+                               "commit" "-q" "-m" message)))))))))

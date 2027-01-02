@@ -53,6 +53,11 @@ def smoke(command, libraries, request):
                     expect_reply(child.stdout, f'(notebook "{chats}")\n'.encode())
                     if not chats.is_dir():
                         raise RuntimeError('missing notebook directory')
+                    (chats / "current.scm").write_text('(user (text . "saved"))\n')
+                    child.stdin.write(b'(history (generation . 3) (editor))\n')
+                    child.stdin.flush()
+                    expect_reply(child.stdout,
+                                 f'(history 3 "{chats}" "main" ((user "saved")) ())\n'.encode())
                 try:
                     # communicate closes stdin, drains stdout and waits for exit.
                     output, _ = child.communicate(timeout=TIMEOUT)
@@ -93,7 +98,7 @@ def main():
                 libraries[name] = os.environ[name]
     print(' '.join(command), flush=True)
     failures = 0
-    for request, name in [(False, 'startup + immediate EOF'), (True, 'notebook + EOF')]:
+    for request, name in [(False, 'startup + immediate EOF'), (True, 'main history + EOF')]:
         try:
             smoke(command, libraries, request)
         except (OSError, RuntimeError) as error:

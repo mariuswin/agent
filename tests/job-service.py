@@ -1,4 +1,4 @@
-"""Offline cross-process tests for the Pi job service and Hubert history."""
+"""Offline cross-process tests for the Schemer job service and Hubert history."""
 from pathlib import Path
 import fcntl
 import os
@@ -35,11 +35,11 @@ def test(home):
     env = {k: os.environ[k] for k in ("GUILE_LOAD_PATH", "GUILE_LOAD_COMPILED_PATH", "PATH")
            if k in os.environ}
     env.update(HOME=str(home), AGENT_CHATS=str(home))
-    queue = home / ".pi-queue"
+    queue = home / ".schemer-queue"
     clients = []
 
     def client(name):
-        p = subprocess.Popen(CLI + ["--serve-pi", name], env=env, cwd=home,
+        p = subprocess.Popen(CLI + ["--serve", name], env=env, cwd=home,
                              stdin=-1, stdout=-1, bufsize=0)
         clients.append(p)
         return p
@@ -56,8 +56,8 @@ def test(home):
     def record(name, job):
         state(job, 'running')
         subprocess.run(["guile", "--no-auto-compile", "-L", str(ROOT), "-c",
-                        '(use-modules (agent pi-service)) '
-                        f'(register-pi-job! "{name}" (string-append (getcwd) "/jobs/{job}"))'],
+                        '(use-modules (agent job-service)) '
+                        f'(register-session-job! "{name}" (string-append (getcwd) "/jobs/{job}"))'],
                        cwd=home, env=env, check=True, timeout=10)
 
     def running():
@@ -69,10 +69,10 @@ def test(home):
                 return True
 
     def stop():
-        subprocess.run(CLI + ["--stop-pi-service"], env=env, cwd=home, check=True, timeout=10)
+        subprocess.run(CLI + ["--stop-job-service"], env=env, cwd=home, check=True, timeout=10)
         until(lambda: not running())
 
-    a_file = home / "pi-a.scm"
+    a_file = home / "session-a.scm"
     a_file.write_text('(user (text . "task") (context . "private context"))\n'
                       '(assistant (text . "answer"))\n'
                       '(tool (output . "raw output"))\n'
@@ -130,18 +130,18 @@ def test(home):
             subprocess.run(["git", *args], cwd=project, env=env, check=True, timeout=10)
         worker = home / "fixture.scm"
         worker.write_text(r'''
-(use-modules (agent jobs) (agent notebook) (agent serve) (agent pi-service))
+(use-modules (agent jobs) (agent notebook) (agent serve) (agent job-service))
 (define (main args)
   (cond ((member "--job" args)
          (setsid)
          (let ((dir (caddr args)))
            (sleep 2)
-           (unless (equal? (job-ref* dir "PI_SESSION") "work") (error "owner"))
+           (unless (equal? (job-ref* dir "SESSION") "work") (error "owner"))
            (unless (equal? "original" (read-text (string-append (job-ref* dir "WORK") "/file")))
              (error "missing copy"))
            ((@@ (agent jobs) set-job-keyword!) dir "STATE" "done")))
-        ((member "--pi-service" args) (setsid) (pi-service!))
-        (else (agent-script (car args)) (serve #:pi "work"))))
+        ((member "--job-service" args) (setsid) (job-service!))
+        (else (agent-script (car args)) (serve #:session "work"))))
 ''')
         p = subprocess.Popen(["guile", "--no-auto-compile", "-L", str(ROOT), "-e", "main",
                               "-s", str(worker)], cwd=project,
@@ -159,13 +159,13 @@ def test(home):
             assert 'Job started' in line, line
             p.stdin.close()
             assert p.wait(5) == 0
-            transcript = home / "chats/repo/pi-work.scm"
+            transcript = home / "chats/repo/session-work.scm"
             until(lambda: transcript.exists() and "launch test — done" in transcript.read_text())
             print("PASS project copy, job startup and detached worker completion")
         finally:
-            subprocess.run(CLI + ["--stop-pi-service"], env={**env, "AGENT_CHATS": str(home / "chats")},
+            subprocess.run(CLI + ["--stop-job-service"], env={**env, "AGENT_CHATS": str(home / "chats")},
                            cwd=home, timeout=10, check=True)
-            until(lambda: not (home / "chats/.pi-queue/stop").exists())
+            until(lambda: not (home / "chats/.schemer-queue/stop").exists())
     finally:
         for p in clients:
             if p.poll() is None:

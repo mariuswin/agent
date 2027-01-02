@@ -1,32 +1,32 @@
 ;;; One local job supervisor per chats root. The durable queue contains
 ;;; references to jobs, never executable requests. Only an interactive
 ;;; client can start a worker with that client's approved environment.
-(define-module (agent pi-service)
+(define-module (agent job-service)
   #:use-module (agent jobs)
   #:use-module (agent store)
   #:use-module (agent loop)
   #:use-module (agent notebook)
-  #:use-module (agent pi-session)
+  #:use-module (agent session)
   #:use-module (ice-9 ftw)
   #:use-module (ice-9 match)
   #:use-module (ice-9 rdelim)
   #:use-module (srfi srfi-1)
-  #:export (register-pi-job! pending-pi-jobs pi-service! ensure-pi-service! stop-pi-service!
-            pi-job-events pi-transcript))
+  #:export (register-session-job! pending-session-jobs job-service! ensure-job-service! stop-job-service!
+            session-job-events session-transcript))
 
-(define (queue-dir) (string-append (chats-folder) "/.pi-queue"))
+(define (queue-dir) (string-append (chats-folder) "/.schemer-queue"))
 (define (lock-file) (string-append (queue-dir) "/service.lock"))
 (define (records)
   (let ((q (queue-dir)))
     (map (lambda (f) (string-append q "/" f))
          (or (scandir q (lambda (f) (string-prefix? "job-" f))) '()))))
 
-(define (register-pi-job! name dir)
+(define (register-session-job! name dir)
   (let* ((nb (dirname (dirname dir)))
          (id (basename dir))
          (q (queue-dir))
          (file (string-append q "/job-" id)))
-    (pi-session-file nb name)
+    (session-file nb name)
     (mkdir-p q)
     ;; Concurrent starts must not share a .tmp file.
     (let ((port (mkstemp! (string-append q "/.pending-XXXXXX"))))
@@ -51,10 +51,10 @@
                   (not (member id '("" "." "..")))
                   (equal? id (basename id))
                   (under? (canonicalize-path nb) (canonicalize-path (chats-folder))))
-       (error "Invalid Pi job reference"))
+       (error "Invalid Schemer job reference"))
      (list nb name id title))))
 
-(define (pending-pi-jobs nb name)
+(define (pending-session-jobs nb name)
   (filter-map
    (lambda (file)
      (false-if-exception
@@ -86,7 +86,7 @@
        (when state
          ;; Same nonblocking lock as a model turn. If busy, retry next
          ;; pass. A crash between append and unlink cannot duplicate it.
-         (with-pi-session nb owner #f
+         (with-session nb owner #f
            (lambda (chat)
              (unless (any (lambda (m) (equal? id (message-ref m 'job-id)))
                           (chat-messages chat))
@@ -111,11 +111,11 @@
       (lambda () (close-port port)))))
 
 (define (stop-file) (string-append (queue-dir) "/stop"))
-(define (stop-pi-service!)
+(define (stop-job-service!)
   (unless (with-service-lock (const #t))
     (write-text! (stop-file) "stop\n")))
 
-(define (pi-service!)
+(define (job-service!)
   (umask #o077)
   (with-service-lock
    (lambda ()
@@ -128,34 +128,34 @@
             (lambda (key . args)
               (unless (and (eq? key 'system-error)
                            (= EAGAIN (system-error-errno (cons key args))))
-                (format (current-error-port) "Pi job ~a: ~a~%" (basename file) key)))))
+                (format (current-error-port) "Schemer job ~a: ~a~%" (basename file) key)))))
         (records))
        (if (file-exists? (stop-file))
            (delete-file (stop-file))
            (begin (sleep 1) (loop)))))
    LOCK_EX))
 
-(define (ensure-pi-service!)
+(define (ensure-job-service!)
   ;; No inherited editor pipes. The child creates a new session before
   ;; taking its lock, so closing Hubert cannot kill the supervisor.
   (when (and (agent-script) (pair? (records)) (with-service-lock (const #t)))
     (let ((status
            (system* "sh" "-c"
-                    "umask 077; SCHEMER_DETACH=1 \"$0\" --no-auto-compile -e main -s \"$1\" --pi-service </dev/null >>\"$2\" 2>&1 &"
+                    "umask 077; SCHEMER_DETACH=1 \"$0\" --no-auto-compile -e main -s \"$1\" --job-service </dev/null >>\"$2\" 2>&1 &"
                     (readlink "/proc/self/exe") (agent-script)
                     (string-append (queue-dir) "/service.log"))))
-      (unless (zero? status) (error "Could not start Pi job supervisor"))
+      (unless (zero? status) (error "Could not start Schemer job supervisor"))
       (let wait ((tries 100))
         (when (with-service-lock (const #t))
-          (when (zero? tries) (error "Pi supervisor did not start. Check .pi-queue/service.log"))
+          (when (zero? tries) (error "Schemer supervisor did not start. Check .schemer-queue/service.log"))
           (usleep 50000)
           (wait (1- tries)))))))
 
 ;; Limit UI replay independently of the model projection. Drop a partial
 ;; first line after seeking. Ignore briefs, raw tool results, usage and
 ;; editor context, and never run a saved tool call.
-(define (pi-transcript nb name)
-  (let ((file (pi-session-file nb name)))
+(define (session-transcript nb name)
+  (let ((file (session-file nb name)))
     (if (not (file-exists? file)) '()
         (call-with-input-file file
           (lambda (port)
@@ -179,5 +179,5 @@
                           (loop rows n)))))))
           #:encoding "UTF-8"))))
 
-(define (pi-job-events rows)
+(define (session-job-events rows)
   (filter (lambda (row) (string? (car row))) rows))

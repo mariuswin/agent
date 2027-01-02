@@ -54,7 +54,7 @@
             job-outcome max-repairs test-files
             job-state job-title job-folder job-dir-of newest-done-job
             parse-diff job-proposals accept-job!
-            set-job-started-hook! set-project-environment!
+            job-owner job-register set-project-environment!
             sandbox-command job-ref*))
 
 ;; How to start the job's process: this program, run by this Guile.
@@ -399,7 +399,7 @@ a command the harness runs in the copy when the job is done, or empty."
                  (string-append
                   "#+TITLE: " (car (string-split (string-trim-both task) #\newline)) "\n"
                   "#+STATE: running\n"
-                  (if owner (string-append "#+PI_SESSION: " owner "\n") "")
+                  (if owner (string-append "#+SESSION: " owner "\n") "")
                   "#+FOLDER: " folder "\n"
                   "#+WORK: " work "\n"
                   "#+BASE: " base "\n"
@@ -415,12 +415,11 @@ a command the harness runs in the copy when the job is done, or empty."
         (apply throw key args)))
     (register! dir)
     (spawn-job! dir owner)
-    (unless owner (job-started-hook dir))
     dir))
 
-;; Called with a job's folder when it started (the harness watches it).
-(define job-started-hook (lambda (dir) #t))
-(define (set-job-started-hook! proc) (set! job-started-hook proc))
+;; Bound only by the interactive server. Workers get neither capability.
+(define job-owner (make-parameter #f))
+(define job-register (make-parameter (const #t)))
 
 (define* (spawn-job! dir #:optional detached?)
   ;; Its own process, so it goes on when the harness restarts.
@@ -859,6 +858,7 @@ paths, and the changes that cannot be proposals, as text."
   (lambda (args)
     (let ((dir (start-job! (or (current-notebook) (tool-error "no notebook"))
                            (or (job-tool-args args "task") (tool-error "task is missing"))
+                           #:owner (job-owner) #:register! (job-register)
                            #:done-when (or (job-tool-args args "done_when") "")
                            #:check (or (job-tool-args args "check") ""))))
       (format #f "Started the job ~a; it reports when it is done." (basename dir))))

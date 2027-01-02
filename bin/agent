@@ -3,7 +3,7 @@
 ;;; agent: the harness on its own, in a terminal (build step 1).
 ;;;
 ;;;   agent [--chat FILE] [QUESTION ...]
-;;;   agent --serve
+;;;   agent --serve [NAME]
 ;;;   agent --import-pi [--dry-run] [HUB]   once: the first briefs from pi-one
 ;;;   agent --job DIR                       run a background job (see agent/jobs.scm)
 ;;;
@@ -27,12 +27,12 @@
     (set! %load-path (cons root %load-path))))
 
 (use-modules (agent loop) (agent model) (agent store) (agent context) (agent serve)
-             (agent chatgpt) (agent providers) (agent notebook) (agent costs) (agent import) (agent jobs) (agent pi-service)
+             (agent chatgpt) (agent providers) (agent notebook) (agent costs) (agent import) (agent jobs) (agent job-service)
              (ice-9 rdelim) (ice-9 match) (ice-9 format) (ice-9 popen)
              (ice-9 textual-ports) (srfi srfi-1))
 
 (define (usage)
-  (display "usage: agent [--chat FILE] [QUESTION ...] | --serve | --serve-pi NAME | --pi-service | --stop-pi-service | --chatgpt login|models|logout | --import-pi [--dry-run] [HUB]\n"
+  (display "usage: agent [--chat FILE] [QUESTION ...] | --serve [NAME] | --job-service | --stop-job-service | --chatgpt login|models|logout | --import-pi [--dry-run] [HUB]\n"
            (current-error-port))
   (exit 2))
 
@@ -91,22 +91,21 @@
 
 (define (main args)
   (agent-script (canonicalize-path (car args)))
-  (let loop ((args (cdr args)) (file #f) (serve? #f))
+  (let loop ((args (cdr args)) (file #f))
     (match args
       (("--chatgpt" action) (exit (chatgpt-command action)))
-      (("--stop-pi-service") (stop-pi-service!) (exit 0))
-      (("--pi-service")
+      (("--stop-job-service") (stop-job-service!) (exit 0))
+      (("--job-service")
        (when (getenv "SCHEMER_DETACH") (setsid))
-       (pi-service!)
+       (job-service!)
        (exit 0))
       (("--job" dir)
        (when (getenv "SCHEMER_DETACH") (setsid))
        (run-job! (canonicalize-path dir))
        (exit 0))
-      (("--chat" f . rest) (loop rest f serve?))
-      (("--serve-pi" name) (serve #:pi name) (exit 0))
-      (("--serve-pi" . _) (usage))
-      (("--serve" . rest) (loop rest file #t))
+      (("--chat" f . rest) (loop rest f))
+      (("--serve" name) (serve #:session name) (exit 0))
+      (("--serve") (serve) (exit 0))
       (("--import-pi" . rest)
        (let ((dry? (member "--dry-run" rest))
              (hub (find (lambda (a) (not (string-prefix? "-" a))) rest)))
@@ -116,9 +115,7 @@
          (exit 0)))
       (((? (lambda (a) (string-prefix? "-" a)))) (usage))
       (words
-       (if serve?
-           (begin (serve) (exit 0))
-           (let ((chat (catch #t
+       (let ((chat (catch #t
                          (lambda () (chat-here #:file (and file (canonicalize-path* file))))
                          (lambda (key . args)
                            (format (current-error-port) "~a~%"
@@ -144,7 +141,7 @@
                        (add-question! chat line)
                        (turn chat)
                        (commit! chat line))
-                     (repl))))))))))))
+                     (repl)))))))))))
 
 (define (canonicalize-path* file)
   (if (absolute-file-name? file) file (string-append (getcwd) "/" file)))

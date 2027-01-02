@@ -171,6 +171,9 @@ is ignored."
 
 (define (save-result folder name text)
   "Save TEXT as FOLDER/results/NAME.txt and return its path."
+  (unless (and (string? name) (positive? (string-length name))
+               (equal? name (basename name)) (not (member name '("." ".." "/"))))
+    (error "Invalid result name"))
   (let ((file (string-append folder "/results/" name ".txt")))
     (mkdir-p (dirname file))
     (call-with-output-file file (lambda (port) (display text port))

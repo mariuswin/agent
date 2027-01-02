@@ -191,83 +191,21 @@ go on, and WAITING-MESSAGES returns what the user typed meanwhile. When
 (STOPPED?) turns true the turn ends at once: an answer being streamed is
 cut off (kept as far as it came), calls not run get an error result, and
 the symbol stopped is returned."
-  (parameterize ((current-notebook (chat-notebook chat))
-                 (reasoning-effort effort))
-    (run-turn* chat on-text on-retry on-tool confirm waiting-messages stopped?)))
-
-(define (run-turn* chat on-text on-retry on-tool confirm waiting-messages stopped?)
-  (let ((calls 0)
-        (failures (make-hash-table))
-        (streamed '()))                 ; text of the answer coming in, newest first
-    (define (stop! remaining)
-      (for-each (lambda (call)
-                  (append-to-chat! chat (tool-message call 'error
-                                                      "Not run: the user stopped the turn.")))
-                remaining)
-      #f)
-    (define (run-calls! pending)
-      ;; Returns #t to go on, #f when the user stopped the turn.
-      (let next ((pending pending))
-        (match pending
-          (() #t)
-          ((call . rest)
-           (cond
-            ((stopped?) (stop! pending))
-            ((and (>= calls (max-tool-calls))
-                  (not (confirm (format #f "~a tool calls in this turn. Go on?" calls))))
-             (stop! pending))
-            (else
-             (when (>= calls (max-tool-calls)) (set! calls 0))
-             (set! calls (1+ calls))
-             (on-tool call)
-             (let* ((key (cons (assq-ref call 'name) (assq-ref call 'args)))
-                    (result (call-tool (assq-ref call 'name) (assq-ref call 'args)))
-                    (text (shorten-result (cdr result) (chat-notebook chat)
-                                          (assq-ref call 'id))))
-               (append-to-chat! chat (tool-message call (car result) text))
-               (if (and (eq? (car result) 'error)
-                        (begin (hash-set! failures key (1+ (hash-ref failures key 0)))
-                               (>= (hash-ref failures key) (max-same-failures))))
-                   (if (confirm (format #f "~a failed ~a times with the same arguments. Go on?"
-                                        (car key) (hash-ref failures key)))
-                       (begin (hash-set! failures key 0) (next rest))
-                       (stop! rest))
-                   (next rest)))))))))
-    (define (ask messages)
-      ;; The model's reply, or #f when the user stopped it.
-      (set! streamed '())
-      (parameterize ((current-cancel stopped?))
-        (with-exception-handler
-            (lambda (e)
-              (if (cancelled? e)
-                  (let ((text (string-concatenate-reverse streamed)))
-                    (unless (string-null? text)
-                      (append-to-chat! chat (make-message 'assistant `((text . ,text)))))
-                    #f)
-                  (raise-exception e)))
-          (lambda ()
-            (check-monthly-limit!)
-            (ask-model (chat-model chat) (build-context messages)
-                       #:on-text (lambda (s) (set! streamed (cons s streamed)) (on-text s))
-                       #:on-retry on-retry))
-          #:unwind? #t)))
-    (let loop ()
-      (let* ((messages (chat-messages chat))
-             (pending (pending-calls messages)))
-        (cond
-         ((pair? pending)
-          (if (run-calls! pending)
-              (begin
-                (for-each (lambda (text) (add-user-message! chat text))
-                          (waiting-messages))
-                (loop))
-              (and (stopped?) 'stopped)))
-         ((or (null? messages)
-              (eq? (message-role (last messages)) 'assistant))
-          (and (pair? messages) (message-ref (last messages) 'text)))
-         ((stopped?) 'stopped)
-         (else
-          (let ((reply (ask messages)))
-            (if reply
-                (begin (append-to-chat! chat (with-cost chat reply)) (loop))
-                'stopped))))))))
+  ;; Terminal, brief updates and sandboxed workers share the server engine.
+  (let ((messages (chat-messages chat)))
+    (if (or (null? messages)
+            (and (eq? (message-role (last messages)) 'assistant)
+                 (null? (pending-calls messages))))
+        (and (pair? messages) (message-ref (last messages) 'text))
+        (let ((outcome ((@ (agent engine) run-agent!) chat
+                        #:tools (map tool-name (all-tools)) #:effort effort
+                        #:steps (+ 2 (max-tool-calls)) #:calls (max-tool-calls)
+                        #:resume? #t #:confirm confirm #:stopped? stopped?
+                        #:on-tool on-tool #:on-retry on-retry
+                        #:steer waiting-messages
+                        #:emit (lambda (kind . rest)
+                                 (when (eq? kind 'text) (on-text (car rest)))))))
+          (case outcome
+            ((stopped) 'stopped)
+            ((limited) #f)
+            (else (message-ref (last (chat-messages chat)) 'text)))))))

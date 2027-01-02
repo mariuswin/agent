@@ -1,9 +1,9 @@
 ;;; Deterministic failure paths. Run in its own Guile process.
 (use-modules (agent loop) (agent model) (agent jobs) (agent serve) (agent store)
-             (agent pi) (agent pi-session) (agent pi-service) (agent tools)
+             (agent engine) (agent session) (agent job-service) (agent tools)
              (ice-9 threads) (ice-9 ftw) (srfi srfi-64) (srfi srfi-1))
 (test-begin "reliability")
-(define home (mkdtemp "/tmp/pi-reliability-XXXXXX"))
+(define home (mkdtemp "/tmp/schemer-reliability-XXXXXX"))
 (setenv "HOME" home)
 (setenv "AGENT_CHATS" (string-append home "/chats"))
 (setenv "XDG_CACHE_HOME" (string-append home "/cache"))
@@ -13,18 +13,18 @@
 (define model
   ((@@ (agent model) %make-model) "test" "test/offline"
    (lambda _ '(assistant (text . "") (calls ((id . "1") (name . "probe") (args . "{}")))))))
-(with-pi-session (chats-folder) "audit" model
+(with-session (chats-folder) "audit" model
   (lambda (chat)
     (add-user-message! chat "start" #:context "")
     (let ((stop #f))
       (test-equal "stop during queue handoff" 'stopped
-        (pi-run! chat #:stopped? (lambda () stop)
+        (run-agent! chat #:stopped? (lambda () stop)
                  #:steer (lambda () (set! stop #t) '("keep me"))))
       (test-equal "acknowledged input survives stop" "keep me"
         (message-ref (last (load-messages (chat-file chat))) 'text)))
     (let ((stop #f))
       (test-equal "stop at tool announcement" 'stopped
-        (pi-run! chat #:tools '("probe") #:stopped? (lambda () stop)
+        (run-agent! chat #:tools '("probe") #:stopped? (lambda () stop)
                  #:emit (lambda (kind . rest) (when (eq? kind 'tool) (set! stop #t)))))
       (test-equal "no side effects after stop" 0 ran)
       (test-equal "call closed" '() (pending-calls (chat-messages chat))))))
@@ -32,7 +32,7 @@
 (define (count-entries dir) (length (scandir dir)))
 (define (threads) (count-entries "/proc/self/task"))
 (define (fds) (count-entries "/proc/self/fd"))
-(define (client) (with-input-from-string "" (lambda () (serve #:pi "work"))))
+(define (client) (with-input-from-string "" (lambda () (serve #:session "work"))))
 (client)
 (let ((before (threads)))
   (do ((i 0 (1+ i))) ((= i 8)) (client))
@@ -54,13 +54,13 @@
       (false-if-exception (append-message! "/dev/full" '(user))))
     (test-assert "failed writes release ports" (<= (fds) before))))
 
-(let ((file (pi-session-file (chats-folder) "double")))
+(let ((file (session-file (chats-folder) "double")))
   (call-with-output-file file (lambda (p) (display "(user) (assistant)\n" p)))
   (test-error "two entries on one line cannot shift checkpoints" #t
-    (with-pi-session (chats-folder) "double" model (const #f))))
+    (with-session (chats-folder) "double" model (const #f))))
 
 ;; Hold a probe briefly as a supervisor takes its exclusive lock.
-(let* ((lock (@@ (agent pi-service) with-service-lock))
+(let* ((lock (@@ (agent job-service) with-service-lock))
        (worker (lock (lambda ()
                        (let ((t (call-with-new-thread (lambda () (lock (const #t) LOCK_EX)))))
                          (usleep 50000)

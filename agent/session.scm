@@ -1,7 +1,7 @@
 ;;; Linear adaptation of Pi 1.8.0 prepareCompaction and buildSessionContext.
-;;; See agent/pi.scm for the MIT notice. A checkpoint counts entries in
+;;; See agent/engine.scm for the MIT notice. A checkpoint counts entries in
 ;;; the existing append-only transcript, so it needs no second index file.
-(define-module (agent pi-session)
+(define-module (agent session)
   #:use-module (agent loop)
   #:use-module (agent store)
   #:use-module (agent model)
@@ -9,13 +9,14 @@
   #:use-module (agent http)
   #:use-module (ice-9 rdelim)
   #:use-module (srfi srfi-1)
-  #:export (pi-session-file with-pi-session pi-history compact-pi!))
+  #:export (session-file with-session session-history compact-session!))
 
-(define (pi-session-file notebook name)
+(define (session-file notebook name)
   (unless (and (string? name) (<= 1 (string-length name) 64)
                (string-every (char-set-union char-set:letter+digit (char-set #\- #\_)) name))
     (error "Expected a short session name using letters, digits, - or _"))
-  (string-append notebook "/pi-" name ".scm"))
+  (if (string=? name "main") (string-append notebook "/current.scm")
+      (string-append notebook "/session-" name ".scm")))
 
 (define (read-session port file)
   ;; Check and parse under the same lock, in one pass. Checkpoint
@@ -33,9 +34,9 @@
               (error "Incomplete transcript. Preserve it for recovery" file))
             (loop (cons m acc)))))))
 
-(define (with-pi-session notebook name model run)
+(define (with-session notebook name model run)
   ;; Lock before loading. A second Hubert cannot append stale history.
-  (let ((file (pi-session-file notebook name)))
+  (let ((file (session-file notebook name)))
     (mkdir-p notebook)
     (let ((port (open file (logior O_RDWR O_CREAT O_CLOEXEC O_NOFOLLOW) #o600)))
       (dynamic-wind
@@ -59,7 +60,7 @@
 (define (brief? m) (eq? (message-role m) 'brief))
 (define (user? m) (eq? (message-role m) 'user))
 
-(define (pi-history messages)
+(define (session-history messages)
   (let ((checkpoint (find checkpoint? (reverse messages))))
     (if (not checkpoint) messages
         (append (filter brief? messages)
@@ -103,7 +104,7 @@
                (n (min left (string-length entry))))
           (loop (cdr rest) (- left n) (cons (substring entry 0 n) parts))))))
 
-(define* (compact-pi! chat limit keep emit)
+(define* (compact-session! chat limit keep emit)
   "Summarize an older prefix before a model request. Sizes are characters."
   (let* ((all (chat-messages chat))
          (prior (find checkpoint? (reverse all)))

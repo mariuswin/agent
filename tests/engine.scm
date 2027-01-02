@@ -1,8 +1,8 @@
 ;;; Run in a separate Guile process. No network, editor or API key.
-(use-modules (agent pi) (agent loop) (agent store) (agent model)
+(use-modules (agent engine) (agent loop) (agent store) (agent model)
              (agent tools) (srfi srfi-1) (srfi srfi-64) (ice-9 ftw))
-(test-begin "pi")
-(define home (mkdtemp "/tmp/schemer-pi-XXXXXX"))
+(test-begin "engine")
+(define home (mkdtemp "/tmp/schemer-engine-XXXXXX"))
 (setenv "HOME" home)
 (setenv "AGENT_CHATS" home)
 (unsetenv "AGENT_INSTRUCTIONS")
@@ -23,7 +23,7 @@
                         (set! requests (cons req requests))
                         (reply (call (number->string (length requests))))))))
   (test-equal "ignoring final instructions cannot extend the run"
-    'limited (pi-run! chat #:steps 3))
+    'limited (run-agent! chat #:steps 3))
   (test-equal "three requests" 3 (length requests))
   (test-equal "no tools in final request" '() (cadar requests))
   (test-assert "Guile docs returned"
@@ -38,9 +38,9 @@
                        (if (null? (cadr req)) (reply)
                            (reply (call "a" "probe") (call "b" "probe") (call "c" "probe")))))))
   (test-equal "budget reached inside batch" 'limited
-    (pi-run! chat #:tools '("probe") #:calls 2))
+    (run-agent! chat #:tools '("probe") #:calls 2))
   (test-equal "only two executions" 2 count)
-  (let* ((history (chat-messages chat)) (projected (pi-context history 4050)))
+  (let* ((history (chat-messages chat)) (projected (project-context history 4050)))
     (test-assert "old output elided" (< (string-length (output (car (results projected)))) 100))
     (test-equal "new output retained" 4000 (string-length (output (second (results projected)))))
     (test-equal "old output remains on disk" 4000
@@ -48,7 +48,7 @@
 
 (let ((chat (fixture (lambda (req stream) (reply (call "1" "probe") (call "2" "probe"))))))
   (test-equal "cancel mid-batch" 'stopped
-    (pi-run! chat #:tools '("probe") #:stopped? (lambda () (> count 2))))
+    (run-agent! chat #:tools '("probe") #:stopped? (lambda () (> count 2))))
   (test-equal "second action never executed" 3 count)
   (test-equal "no pending work on restart" '() (pending-calls (chat-messages chat))))
 
@@ -57,7 +57,7 @@
                         (set! seen (cons (message-ref (last (caddr req)) 'text) seen))
                         (reply)))))
   (test-equal "settles after both queues" 'settled
-    (pi-run! chat #:steer (lambda () (if (= (length seen) 1) '("steer") '()))
+    (run-agent! chat #:steer (lambda () (if (= (length seen) 1) '("steer") '()))
              #:follow-up (lambda () (if sent? '() (begin (set! sent? #t) '("later"))))))
   (test-equal "steering precedes follow-up" '("fix the failing test" "steer" "later") (reverse seen)))
 
@@ -65,12 +65,12 @@
   (let ((chat (fixture (lambda (req stream)
                          (test-equal "outer policy respected" '() (cadr req))
                          (reply (call "1" "probe"))))))
-    (pi-run! chat #:tools '("probe") #:steps 2)
+    (run-agent! chat #:tools '("probe") #:steps 2)
     (test-equal "hidden tools cannot run" 3 count)))
 
 (let ((events '()))
   (test-error "provider error reaches caller" #t
-    (pi-run! (fixture (lambda _ (error "offline failure")))
+    (run-agent! (fixture (lambda _ (error "offline failure")))
              #:emit (lambda args (set! events (cons args events)))))
   (test-equal "failure closes lifecycle" '(agent-end failed) (car events)))
 
@@ -123,11 +123,11 @@
                (if (negative? remaining) (reply)
                    (reply (call (number->string remaining) "probe"))))))
           (test-equal "seed history" 'settled
-            (pi-run! chat #:tools '("probe") #:steps (+ n 2) #:calls (+ n 1)))
+            (run-agent! chat #:tools '("probe") #:steps (+ n 2) #:calls (+ n 1)))
           (set-chat-model! chat original)
           (add-user-message! chat "Continue with the fix." #:context ""))))
     (test-equal "five-step workflow" 'settled
-      (pi-run! chat #:tools '("read_file" "repair" "check")))
+      (run-agent! chat #:tools '("read_file" "repair" "check")))
     (test-equal "independent rerun" "pass" (check-sum))))
 (exercise 0)
 (exercise 40)
@@ -136,5 +136,5 @@
 (rmdir home)
 
 (define failures (test-runner-fail-count (test-runner-current)))
-(test-end "pi")
+(test-end "engine")
 (exit (zero? failures))
