@@ -148,7 +148,7 @@ starts."
 
 ;; Stop and ask after this many tool calls in one turn, or when the same
 ;; call has failed this many times.
-(define max-tool-calls (make-parameter 40))
+(define max-tool-calls (make-parameter 120))
 (define max-same-failures (make-parameter 3))
 
 (define (pending-calls messages)

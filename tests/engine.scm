@@ -50,7 +50,7 @@
   (test-equal "unbounded replies still have a finite tool budget" 'limited
     (run-agent! chat #:editor? #t
                 #:emit (lambda (kind . rest) (when (eq? kind 'limit) (set! reason (car rest))))))
-  (test-equal "forty tools then one report" 41 n)
+  (test-equal "120 tools then one report" 121 n)
   (test-assert "accurate stop reason" (string-prefix? "Tool budget" reason)))
 
 (let* ((n 0) (reason #f)

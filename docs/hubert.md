@@ -67,8 +67,11 @@ undo completed actions or code already evaluated in the REPL.
 
 The edit tool checks for a unique match and refuses to replace an
 unsaved draft. Commands run in the chat's source folder with a 30-minute
-limit and return the exit status and the last 24,000 bytes. Use shell
-redirection for full logs. See [sessions](sessions.md) for storage.
+limit and return the exit status and the last 24,000 bytes. Auto shells
+suppress Git and OpenSSH prompts by default, even when Hubert was started
+from a terminal. Load keys into the SSH agent or configure a Git credential
+helper before using a private remote. Use shell redirection for full logs.
+See [sessions](sessions.md) for storage.
 
 Run `dev make check` from Schemer. Set `HUBERT` to an editor checkout to
 include the actual Scheme command registry in the integration tests.

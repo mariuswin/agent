@@ -219,7 +219,13 @@ the protocol of agent/serve.scm on stdin and stdout.")
          (folder (if (pair? context) (cadar context) (home-directory))))
     (cond
      ((equal? name "shell")
-      (agent-child! (list "sh" "-c" "cd \"$1\" && exec sh -c \"$2\" </dev/null"
+      ;; SSH can still open Hubert's controlling terminal with stdin closed.
+      ;; Fail unattended prompts, but keep ssh-agent and Git helpers usable.
+      (agent-child! (list "sh" "-c"
+                          (string-append "cd \"$1\" && "
+                                         "export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false "
+                                         "SSH_ASKPASS_REQUIRE=force SSH_ASKPASS=false && "
+                                         "exec sh -c \"$2\" </dev/null")
                           "schemer" folder (arg "command")) #f finish))
      ((equal? name "propose-edit")
       (let* ((path (expand-home (arg "path")))

@@ -18,7 +18,7 @@ unknown outcome. Check the actual state before repeating an action.
 
 The same Guile engine handles Hubert, terminal and background turns.
 Hubert runs tools sequentially and accepts steering between batches.
-Each editor turn has 40 tool calls. There is no separate reply limit.
+Editor and terminal turns default to 120 tool calls. There is no separate reply limit.
 After the last call the model gets one reply with tools disabled.
 Hubert shows a budget notice. Three failures of the same call also end
 the turn and identify the failing tool. Both leave the current chat's
