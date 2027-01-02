@@ -20,15 +20,14 @@ that has a brief, is private, or is a project's top folder (`.git`, a `.jj` dire
 everything else uses the home notebook `~/chats`. So a folder that is not
 a project gets a notebook of its own when you write its `brief.org`.
 
-- **A chat starts from the brief:** its first message holds the brief,
-  the open tasks, and the first lines of the related projects' briefs (a
-  private project by name only). It stays the same for the whole chat, so
-  the prompt cache keeps working.
-- **The agent updates the brief** with `edit-notebook` when a piece of
-  work is finished, and on its own (a short turn with only that tool)
-  when you explicitly ask it to do so and before a chat
-  is archived. Its edits must match the text as it is, so yours win; a
-  brief over one page (60 lines) is refused.
+- **A chat starts from the brief.** The first message holds the brief,
+  open tasks and excerpts from related projects (private projects by
+  name only). Hubert refreshes this snapshot once per turn and preserves
+  the original on disk.
+- **Notebook edits.** Schemer uses `edit-notebook` for durable decisions
+  and explicit tasks. It should skip routine summaries and respect
+  requests to leave the notebook alone. The edit must match the current
+  text exactly. A brief over one page (60 lines) is refused.
 - **Long chats.** Hubert restores recent messages and jobs. Schemer
   checkpoints older context and retains the original transcript.
   See [sessions](sessions.md). The terminal also archives old chats

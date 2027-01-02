@@ -18,11 +18,12 @@
             make-chat-completions-model
             model? model-name model-full-name
             &model-error model-error? model-error-message make-model-error
-            retry-delays reasoning-effort
+            retry-delays reasoning-effort prompt-cache-key
             ask-model))
 
 ;; Bound per turn, never stored on a model shared between notebooks.
 (define reasoning-effort (make-parameter #f))
+(define prompt-cache-key (make-parameter #f))
 
 (define-record-type <model>
   (%make-model name full-name complete)
@@ -144,6 +145,9 @@ Other errors raise &model-error."
   (match request
     ((instructions tools messages)
      `((model . ,name)
+       ,@(if (prompt-cache-key)
+             `((prompt_cache_key . ,(prompt-cache-key)))
+             '())
        (instructions . ,instructions)
        (input . ,(list->vector (append-map message->openai-items messages)))
        (tools . ,(list->vector (map tool->openai tools)))

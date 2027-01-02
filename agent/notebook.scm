@@ -212,7 +212,7 @@ is not private sees only the names of private projects."
        (format #f "Folder: ~a. Its notebook: ~a (brief.org, tasks.org, inbox.org)."
                project notebook)
        (if (string-null? (string-trim-both brief))
-           (string-append "There is no brief yet. Write one with edit-notebook when a piece of work is finished, in this form:\n"
+           (string-append "There is no brief yet. If a brief is requested, use this form:\n"
                           (regexp-substitute/global #f "NAME" brief-template
                                                     'pre (notebook-name notebook) 'post))
            (string-append "The brief (brief.org):\n" (string-trim-right brief)))

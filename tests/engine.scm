@@ -207,6 +207,52 @@
     (test-equal "independent rerun" "pass" (check-sum))))
 (exercise 0)
 (exercise 40)
+
+;; Keep the previous turn stable, including while a steer is queued.
+(let* ((n 0) (first #f) (keys '())
+       (chat (fixture
+              (lambda (req stream)
+                (set! n (1+ n))
+                (let* ((body ((@@ (agent model) request->openai) "test" req))
+                       (key (assq-ref body 'prompt_cache_key)))
+                  (set! keys (cons key keys)))
+                (case n
+                  ((1)
+                   (set! first (caddr req))
+                   (test-assert "earlier tool results have a separate allowance"
+                     (< (apply + (map (lambda (r) (string-length (output r))) (results first))) 8100))
+                   (test-assert "no forced notebook write"
+                     (not (string-contains (car req) "update the brief with edit-notebook")))
+                   (reply (call "new" "probe")))
+                  ((2)
+                   (test-equal "prior prefix stable after new tool and steer"
+                     first (take (caddr req) (length first)))
+                   (test-equal "new output intact" 4000
+                     (string-length (output (last (results (caddr req))))))
+                   (reply))
+                  (else (reply)))))))
+  (let ((model (chat-model chat)))
+    (set-chat-model! chat
+      ((@@ (agent model) %make-model) "test" "chatgpt/test"
+       ((@@ (agent model) model-complete) model))))
+  (for-each
+   (lambda (id)
+     ((@@ (agent loop) append-to-chat!) chat (reply (call id "probe")))
+     ((@@ (agent loop) append-to-chat!) chat
+      `(tool (id . ,id) (name . "probe") (output . ,(make-string 6000 #\x)))))
+   '("old1" "old2" "old3"))
+  (add-user-message! chat "new task" #:context "")
+  (run-agent! chat #:editor? #t #:tools '("probe") #:output-budget 96000
+              #:steer (lambda () (if (= n 1) '("also verify") '())))
+  (test-assert "one cache key within a run"
+    (and (string? (car keys)) (string=? (car keys) (cadr keys))))
+  (add-user-message! chat "next" #:context "")
+  (run-agent! chat #:editor? #t)
+  (test-assert "separate runs have separate keys" (not (equal? (car keys) (cadr keys))))
+  (test-assert "no ambient key" (not (prompt-cache-key)))
+  (test-equal "prior output intact on disk" 6000
+    (string-length (output (car (results (load-messages (chat-file chat))))))))
+
 (for-each (lambda (name) (delete-file (string-append home "/" name)))
           (scandir home (lambda (s) (not (member s '("." ".."))))))
 (rmdir home)

@@ -28,8 +28,16 @@ Schemer refreshes the notebook brief and open tasks at the start of
 each editor turn. The original snapshot stays in the transcript.
 Above 224,000 characters the editor summarizes older messages and keeps
 about 112,000 recent characters together with their tool calls. A failed
-summary leaves the previous checkpoint intact. Tool output gets 96,000
-characters or enough to include the newest batch, whichever is larger.
+summary leaves the previous checkpoint intact.
+
+The editor reserves up to 8,000 characters of tool output from previous
+turns, plus omission markers. New results leave that history stable
+until the next checkpoint. The current turn has a separate allowance
+of 96,000 characters or enough to include the newest batch, whichever
+is larger. Steering keeps the same turn boundary. ChatGPT and OpenAI
+Responses requests share a random cache key within an editor turn.
+The provider decides whether a request can reuse cached input.
+
 Individual reads are still paged. If at least three quarters of a page
 repeat lines seen at the same positions this turn, Schemer reminds the
 model to act on the evidence and save calls for verification. Each read

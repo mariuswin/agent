@@ -104,6 +104,17 @@
         (take-while (lambda (m) (eq? (message-role m) 'tool))
                     (drop-while (lambda (m) (eq? (message-role m) 'user)) (reverse messages)))))
 
+;; Keep earlier tool results on a separate allowance. Appending a new page
+;; must not rewrite the start of the prompt. Use the original user message
+;; as the boundary even when steering adds another user message. A checkpoint
+;; that removes the boundary also removes everything before it.
+(define (editor-context messages start budget)
+  (let* ((current (and start (memq start messages)))
+         (active (or current messages))
+         (prior (if current (take messages (- (length messages) (length current))) '())))
+    (append (project-context prior (min 8000 budget))
+            (project-context active (max budget (latest-batch-size active))))))
+
 (define* (run-agent! chat #:key (tools '("guile_describe")) (steps #f)
                   (calls (max-tool-calls)) (output-budget 16000) (editor? #f)
                   (compact-at #f) (keep-recent 24000)
@@ -128,6 +139,8 @@ Return settled, limited or stopped. Settled makes no claim about verification."
   ;; Refresh once per editor turn. Keep the original snapshot on disk and
   ;; never replace a background job's separate task instructions.
   (define editor-brief (and editor? (brief-message (chat-notebook chat))))
+  (define start
+    (and editor? (find (lambda (m) (eq? (car m) 'user)) (reverse (chat-messages chat)))))
   (define reads (make-hash-table))
   (define repeated 0)
   (define (guidance)
@@ -196,8 +209,9 @@ Return settled, limited or stopped. Settled makes no claim about verification."
            (messages (if editor-brief
                          (cons editor-brief (remove (lambda (m) (eq? (car m) 'brief)) history))
                          history))
-           (budget (if editor-brief (max output-budget (latest-batch-size messages)) output-budget))
-           (ctx (build-context (project-context messages budget)))
+           (ctx (build-context (if editor-brief
+                                   (editor-context messages start output-budget)
+                                   (project-context messages output-budget))))
            (request (if final?
                         (list (string-append (car ctx) "\nNo tools remain. Report progress and unfinished work.")
                               '() (caddr ctx))
@@ -228,7 +242,15 @@ Return settled, limited or stopped. Settled makes no claim about verification."
                      (turn next next-step)
                      (let ((later (follow-up)))
                        (if (pair? later) (turn later next-step) 'settled)))))))))
-  (parameterize ((reasoning-effort effort)
+  ;; A routing hint for related Responses requests, scoped to this run.
+  ;; Never send notebook paths, user identifiers or credentials as keys.
+  (parameterize ((prompt-cache-key
+                  (and editor?
+                       (let ((name (model-full-name (chat-model chat))))
+                         (or (string-prefix? "chatgpt/" name)
+                             (string-prefix? "openai/" name)))
+                       (number->string (random (expt 2 128) (random-state-from-platform)) 16)))
+                 (reasoning-effort effort)
                  (current-notebook (chat-notebook chat))
                  (current-tools (if (current-tools)
                                     (lset-intersection string=? tools (current-tools)) tools))
