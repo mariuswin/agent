@@ -21,7 +21,7 @@
   #:use-module (srfi srfi-1)
   #:export (providers provider-names
             default-provider
-            parse-model-name normalize-model-name
+            parse-model-name normalize-model-name responses-model?
             default-model-name trusted-model-name
             provider-key
             model-for-name
@@ -69,6 +69,14 @@
           ((assq (default-provider) providers)
            (cons (default-provider) name))
           (else #f))))
+
+(define (responses-model? name)
+  (match (parse-model-name name)
+    ((provider . _)
+     (match (assq provider providers)
+       ((_ _ _ _ 'responses _) #t)
+       (_ #f)))
+    (#f #f)))
 
 (define (normalize-model-name name)
   "NAME written in full, \"provider/model\", or #f."

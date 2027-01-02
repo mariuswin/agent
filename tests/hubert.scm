@@ -172,6 +172,10 @@
     (events '(text "\\[\na") '(done))))
 
 (test-group "the status line"
+  (agent-event '(status (model . "chatgpt/gpt-5.2") (effort . "high") (tokens . 12345)))
+  (test-equal "effort follows model" "gpt-5.2 high 12k" ((cdr (assq 'agent *status-segments*))))
+  (agent-event '(status (model . "openai/gpt-5.2") (effort . "default")))
+  (test-equal "provider default before first turn" "gpt-5.2 default" (agent-status-text))
   (agent-event '(status (model . "zai/glm-5.1") (tokens . 12345) (cost . 0.04) (cost-known . #t)
                         (month . 3.5) (limit . 50) (jobs . 0) (private . #f)))
   (test-equal "model, size, cost, month" "glm-5.1 12k $0.04 month $3.50/50"

@@ -93,6 +93,10 @@ include the actual Scheme command registry in the integration tests.
 
 ## Reasoning effort
 
+The status line shows the folder's effort next to the model, for example
+`gpt-5.2 high 12k`. `default` means the provider chooses. Models using
+Chat Completions show no effort because their requests omit it.
+
 For ChatGPT and OpenAI, set `(set-option! 'agent-effort 'high)` and run
 `agent-restart` for a global preference. To change one project, run
 `agent-effort` from the command palette in that project. It writes

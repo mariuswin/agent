@@ -41,7 +41,7 @@ ASK = '(ask (text . "{}") (editor) (tools ("read-file" "read" ("path"))))'
 def run(home, restart=False):
     env = {k: os.environ[k] for k in ("GUILE_LOAD_PATH", "GUILE_LOAD_COMPILED_PATH", "PATH")
            if k in os.environ}
-    env.update(HOME=home, AGENT_CHATS=home)
+    env.update(HOME=home, AGENT_CHATS=home, AGENT_EFFORT="low")
     p = subprocess.Popen(["guile", "--no-auto-compile", "-L", str(ROOT), "-c", MODEL],
                          cwd=home, env=env, stdin=-1, stdout=-1, bufsize=0)
 
@@ -74,6 +74,15 @@ def run(home, restart=False):
             assert "after limit" in wait("text")
             wait("done")
         else:
+            send('(status (editor))')
+            assert '(effort . "low")' in wait('status')
+            for choice, expected in [('high', 'high'), ('default', 'default'), ('inherit', 'low')]:
+                send(f'(effort "{choice}" (editor))')
+                assert f'(effort . "{expected}")' in wait('status')
+            send('(model "ollama/qwen3" (editor))')
+            assert '(effort . #f)' in wait('status')
+            send('(model "chatgpt/gpt-5.2" (editor))')
+            assert '(effort . "low")' in wait('status')
             send(ASK.format("read"))
             assert 'disk-page' in wait("call")
             send(ASK.format("redirect"))

@@ -855,8 +855,8 @@ was running continues from its saved chat when you ask again."
 (bind! cua-map "Escape" 'agent-escape)
 
 ;; The status line: add agent to set-status-line! to see it. It shows the
-;; folder's model, the size and cost of its chat, and what the month cost
-;; when there is a limit: "glm-5.1 12k $0.04", "agent… gpt-5.2 48k $0.31
+;; folder's model and effort, the size and cost of its chat, and what the month cost
+;; when there is a limit: "glm-5.1 12k $0.04", "agent… gpt-5.2 high 48k $0.31
 ;; month $12.10/50".
 (define agent-status '())               ; from the harness's (status ...) events
 
@@ -881,6 +881,7 @@ was running continues from its saved chat when you ask again."
            (filter (lambda (s) (not (string=? s "")))
                    (list (if agent-busy? "agent…" "")
                          (if (agent-status-ref 'private) (string-append short " (private)") short)
+                         (or (agent-status-ref 'effort) "")
                          (if (> tokens 0) (format "~ak" (quotient (+ tokens 500) 1000)) "")
                          (if (and cost (> tokens 0))
                              (string-append (agent-money cost) (if (agent-status-ref 'cost-known) "" "+?"))
